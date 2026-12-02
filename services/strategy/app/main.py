@@ -44,6 +44,8 @@ from .models import (
 from .scoring import scoring_model
 from .influx_query import influx_query
 from .stock_sense import router as stock_sense_router
+from .replay_router import router as replay_router
+from .admin_router import create_admin_router
 from . import signal_tracker, workshop
 from shared import RabbitMQManager, RedisManager
 
@@ -151,6 +153,12 @@ install_exception_handlers(app)
 
 # 盘感训练（个股K线盲盒回放），路由见 app/stock_sense.py
 app.include_router(stock_sense_router)
+# 数据回放查询（纯查询，无共享状态），路由见 app/replay_router.py
+app.include_router(replay_router)
+# 缓存/数据库管理，依赖通过工厂注入，路由见 app/admin_router.py
+app.include_router(create_admin_router(
+    redis_mgr=redis_mgr, settings=settings, influx_query=influx_query,
+))
 
 # 默认策略配置 - 均衡参数
 DEFAULT_CONFIGS = {
@@ -3377,153 +3385,6 @@ def get_data_availability():
         return {"code": 200, "data": {"has_data": False, "min_date": "", "max_date": ""}}
 
 
-@app.get("/cache/stats")
-def get_cache_stats():
-    """获取缓存统计信息"""
-    try:
-        info = redis_mgr.info("memory")
-        keyspace = redis_mgr.info("keyspace")
-        db_idx = settings.redis_db
-        db_info = keyspace.get(f"db{db_idx}", {})
-        total_keys = db_info.get("keys", 0) if isinstance(db_info, dict) else 0
-
-        categories = {}
-        # 用户数据统一挂在 user:{id}: 下，统计时用通配覆盖所有账号
-        patterns = [
-            ("backtest_result", "user:*:backtest:*"),
-            ("backtest_history", "user:*:backtest_history:*"),
-            ("signals", "user:*:signals:*"),
-            ("strategy_configs", "user:*:strategy_configs"),
-            ("market_regime", "user:*:market_regime:*"),
-            ("sector_data", "sector_capital_flow:*"),
-            ("system_settings", "settings:*"),
-        ]
-        for name, pattern in patterns:
-            count = len(list(redis_mgr.scan_iter(match=pattern)))
-            if count > 0:
-                categories[name] = count
-
-        return {
-            "code": 200,
-            "data": {
-                "total_keys": total_keys,
-                "used_memory_human": info.get("used_memory_human", "N/A"),
-                "peak_memory_human": info.get("used_memory_peak_human", "N/A"),
-                "categories": categories,
-                "db_index": db_idx,
-            },
-        }
-    except Exception as e:
-        logger.error(f"获取缓存统计失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.delete("/cache/clear")
-def clear_all_cache(x_admin_token: str = Header(default="")):
-    """清空当前数据库的所有缓存（需要管理员令牌）"""
-    admin_token = os.environ.get("ADMIN_TOKEN", "")
-    if not admin_token:
-        raise HTTPException(status_code=403, detail="管理员令牌未配置，拒绝操作")
-    if x_admin_token != admin_token:
-        raise HTTPException(status_code=401, detail="无效的管理员令牌")
-    try:
-        redis_mgr.flushdb()
-        logger.info("缓存已全部清空")
-        return {"code": 200, "message": "缓存已全部清空"}
-    except Exception as e:
-        logger.error(f"清空缓存失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.delete("/cache/expired")
-def clear_expired_cache():
-    """清除已过期的缓存key"""
-    try:
-        cleared = 0
-        for key in redis_mgr.scan_iter(match="*"):
-            ttl = redis_mgr.ttl(key)
-            if ttl == -1:
-                redis_mgr.expire(key, 7 * 86400)
-                cleared += 1
-        return {"code": 200, "message": f"已为 {cleared} 个无过期时间的key设置7天TTL"}
-    except Exception as e:
-        logger.error(f"清理过期缓存失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/database/status")
-def get_database_status():
-    """获取数据库状态信息"""
-    try:
-        # PostgreSQL状态
-        pg_status = "unavailable"
-        try:
-            import psycopg2
-            conn = psycopg2.connect(
-                host=settings.postgres_host,
-                database=settings.postgres_db,
-                user=settings.postgres_user,
-                password=settings.postgres_password,
-                connect_timeout=3,
-            )
-            conn.close()
-            pg_status = "connected"
-        except Exception as e:
-            logger.debug(f"PostgreSQL连接检查: {e}")
-
-        # InfluxDB状态
-        influx_status = "unavailable"
-        influx_detail = ""
-        try:
-            health = influx_query.client.health()
-            raw_status = health.status if hasattr(health, "status") else "unknown"
-            if raw_status == "pass":
-                influx_status = "connected"
-                influx_detail = health.message if hasattr(health, "message") else ""
-        except Exception as e:
-            logger.debug(f"InfluxDB连接检查: {e}")
-
-        # Redis状态
-        redis_status = "connected" if redis_mgr.ping() else "disconnected"
-        redis_info = redis_mgr.info("server")
-        redis_mem = redis_mgr.info("memory")
-
-        # 数据量统计
-        data_counts = {}
-        try:
-            min_date, max_date = influx_query.get_available_date_range()
-            data_counts["influx_days"] = 1 if min_date else 0
-            data_counts["date_range"] = f"{min_date} ~ {max_date}" if min_date else "无数据"
-        except Exception:
-            data_counts["influx_days"] = 0
-            data_counts["date_range"] = "查询失败"
-
-        return {
-            "code": 200,
-            "data": {
-                "postgresql": {"status": pg_status},
-                "influxdb": {
-                    "status": influx_status,
-                    "detail": influx_detail,
-                    "url": settings.influxdb_url,
-                    "org": settings.influxdb_org,
-                    "bucket": settings.influxdb_bucket,
-                    "data_counts": data_counts,
-                },
-                "redis": {
-                    "status": redis_status,
-                    "version": redis_info.get("redis_version", "unknown"),
-                    "used_memory": redis_mem.get("used_memory_human", "N/A"),
-                    "connected_clients": redis_mem.get("connected_clients", 0),
-                    "uptime_days": redis_info.get("uptime_in_days", 0),
-                },
-            },
-        }
-    except Exception as e:
-        logger.error(f"获取数据库状态失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 # 个人偏好（按用户保存）：实时推送开关与订阅的策略档位
 USER_SETTINGS_KEYS = {"ws_push_enabled", "ws_push_strategy_types"}
 # 系统级参数（全局一份，仅管理员可改）：数据源、缓存天数、调度时间
@@ -3649,105 +3510,6 @@ def update_system_settings(settings_body: dict, authorization: str | None = Head
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/data/replay/dates")
-def get_replay_dates(start_date: str = None, end_date: str = None):
-    """获取可用于回放的交易日列表"""
-    try:
-        dates = influx_query.get_trading_dates()
-        if start_date:
-            dates = [d for d in dates if d >= start_date]
-        if end_date:
-            dates = [d for d in dates if d <= end_date]
-        return {"code": 200, "data": dates}
-    except Exception as e:
-        logger.error(f"获取回放日期列表失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/data/replay/sectors")
-def get_replay_sectors():
-    """获取所有可用的板块列表"""
-    try:
-        sectors = influx_query.get_sector_list()
-        return {"code": 200, "data": sectors}
-    except Exception as e:
-        logger.error(f"获取板块列表失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/data/replay/sector/{sector_code}")
-def get_replay_sector_history(sector_code: str, start_date: str = None, end_date: str = None):
-    """获取单个板块的历史数据序列"""
-    try:
-        min_range, max_range = influx_query.get_available_date_range()
-        history = influx_query.query_sector_history(
-            sector_code=sector_code,
-            start_date=start_date or (min_range or "2020-01-01"),
-            end_date=end_date or (max_range or datetime.now().strftime("%Y-%m-%d")),
-        )
-        return {"code": 200, "data": history}
-    except Exception as e:
-        logger.error(f"获取板块历史数据失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/data/replay/day/{date}")
-def get_replay_day_data(date: str, sector_code: str = None):
-    """获取某一天的板块交易数据用于回放"""
-    try:
-        daily_data = influx_query.query_daily_sectors(date, date, sector_code=sector_code)
-        if date not in daily_data:
-            raise HTTPException(status_code=404, detail=f"{date} 无数据")
-        sectors = daily_data[date]
-        sectors.sort(key=lambda x: x.get("index_change_pct", 0), reverse=True)
-        return {"code": 200, "data": {"date": date, "sectors": sectors, "count": len(sectors)}}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"获取回放数据失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/data/replay/heatmap")
-def get_replay_heatmap(days: int = 5):
-    """板块资金流热力图：一次范围查询后在服务端按板块聚合
-
-    前端原来逐日拉 /data/replay/day/{date}（5/10/20 个串行请求，每个 0.1~0.34s），
-    这里一次 InfluxQL 取回区间数据，聚合口径与前端保持一致：
-    每个板块在所有出现过的交易日上取算术平均，缺失字段按 0 计入。
-    """
-    try:
-        days = max(1, min(int(days), 60))
-        end_date = datetime.now().strftime("%Y-%m-%d")
-        start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-        daily_data = influx_query.query_daily_sectors(start_date, end_date)
-        dates = sorted(daily_data.keys())
-
-        acc: dict[str, dict] = {}
-        for date in dates:
-            for sector in daily_data[date]:
-                name = sector.get("sector_name") or sector.get("sector_code") or ""
-                if not name:
-                    continue
-                item = acc.setdefault(name, {"inflow_sum": 0.0, "pct_sum": 0.0, "count": 0})
-                item["inflow_sum"] += float(sector.get("main_net_inflow") or 0.0)
-                item["pct_sum"] += float(sector.get("index_change_pct") or 0.0)
-                item["count"] += 1
-
-        sectors = [
-            {
-                "sector_name": name,
-                "main_net_inflow": v["inflow_sum"] / v["count"] if v["count"] else 0.0,
-                "index_change_pct": v["pct_sum"] / v["count"] if v["count"] else 0.0,
-                "days": v["count"],
-            }
-            for name, v in acc.items()
-        ]
-        sectors.sort(key=lambda x: x["main_net_inflow"], reverse=True)
-        return {"code": 200, "data": {"dates": dates, "days": days, "sectors": sectors}}
-    except Exception as e:
-        logger.error(f"获取热力图数据失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 # 全局叠加回测进度状态（与寻优同构：后台线程执行，请求立即返回）
