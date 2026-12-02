@@ -296,8 +296,8 @@ def _ready_codes() -> list[str]:
 def _mark_ready(code: str) -> None:
     try:
         redis_mgr.client.sadd(READY_CODES_KEY, code)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"[READY_MARK] 标记就绪失败: code={code}, {e}")
 
 
 def _user_prefix(user_id) -> str:
@@ -327,8 +327,8 @@ def _mark_recent(user_id, code: str) -> None:
     try:
         redis_mgr.client.lpush(key, code)
         redis_mgr.client.ltrim(key, 0, EXCLUDE_RECENT - 1)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"[EXCLUDE_RECENT] 记录排除列表失败: user={user_id}, code={code}, {e}")
 
 
 def _pick_candidates(pool: list[dict], recent: list[str]) -> list[dict]:
@@ -864,8 +864,8 @@ async def _consume_training_quota(authorization: str | None) -> dict:
     try:
         body = resp.json()
         detail = body.get("message") or body.get("detail") or detail
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"[QUOTA_ERROR] 解析错误响应失败: status={resp.status_code}, {e}")
     # 401/403/429 语义直接透传，其余按 400 处理，避免把配额错误伪装成服务端故障
     status = resp.status_code if resp.status_code in (401, 403, 429) else 400
     raise HTTPException(status_code=status, detail=detail)
@@ -980,9 +980,15 @@ async def get_chart(
 @router.post("/{sid}/step")
 async def step(
     sid: str, unit: str = "day", view: str = "day",
+    expected_cursor: int | None = None,
     authorization: str | None = Header(default=None),
 ):
-    """推进K线：unit=day 推进一日，unit=week 推进到下一自然周的最后交易日"""
+    """推进K线：unit=day 推进一日，unit=week 推进到下一自然周的最后交易日。
+
+    expected_cursor 为幂等键（盘感训练自动播放用）：手机网络抖动导致请求重发时，
+    若服务端游标已从期望值推进过（说明上次请求已生效只是响应丢失），直接返回当前
+    状态而不重复推进，前端重试才安全。
+    """
     if unit not in _VALID_UNITS:
         raise HTTPException(status_code=400, detail="unit 仅支持 day/week")
     _check_view(view)
@@ -996,6 +1002,15 @@ async def step(
     cursor = sess["cursor"]
     if cursor >= last:
         raise HTTPException(status_code=400, detail="已到回放末尾")
+
+    # 幂等：expected_cursor 用前端可见的 progress.current 语义（相对训练起点，1-based），
+    # 重发的请求若已推进过，不再推进，直接回当前状态（前端重试安全）。
+    visible_no = cursor - sess["train_start"] + 1
+    if expected_cursor is not None and visible_no > expected_cursor:
+        return success_response(
+            data={"session": _state(sess), "chart": _chart(sess, view), "summary": None, "idempotent": True},
+            message="已推进（幂等返回）",
+        )
 
     if unit == "day":
         cursor += 1

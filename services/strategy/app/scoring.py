@@ -44,10 +44,13 @@ def _score_etf(code: str) -> float:
 
     try:
         import akshare as ak
+        from shared import akshare_sync_lock
         from datetime import datetime, timedelta
         end = datetime.now().strftime("%Y%m%d")
         start = (datetime.now() - timedelta(days=45)).strftime("%Y%m%d")
-        df = ak.fund_etf_hist_em(symbol=code, period="daily", start_date=start, end_date=end, adjust="qfq")
+        # V8 串行闸门（H13）：与 ai-decision 的异步调用共用同一把进程锁
+        with akshare_sync_lock():
+            df = ak.fund_etf_hist_em(symbol=code, period="daily", start_date=start, end_date=end, adjust="qfq")
 
         if df is None or df.empty or len(df) < 5:
             _etf_score_cache[code] = (5.0, now)

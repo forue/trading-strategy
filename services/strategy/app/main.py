@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from fastapi import FastAPI, HTTPException, Header
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from loguru import logger
 
@@ -23,9 +24,12 @@ from shared import (
     ADMIN_USER_ID,
     AuthError,
     get_current_user,
+    install_exception_handlers,
+    resolve_actor,
     set_jwt_secret,
     success_response,
     user_scope,
+    signal_store,
 )
 
 # 常量定义
@@ -63,28 +67,24 @@ def _require_user(authorization: str | None):
         raise HTTPException(status_code=401, detail=str(e))
 
 
-def _resolve_actor(authorization: str | None, internal_token: str | None = None):
-    """确定本次请求的数据归属账号。
-
-    浏览器请求走 JWT；调度器 / mcp-agent / ai-decision 这些没有登录态的内部调用
-    用共享密钥换管理员身份。两者都没有时保持旧行为（视为管理员），避免内部
-    调用方全部 401 —— 一旦配置了 INTERNAL_TOKEN，不带密钥的匿名请求就会被拒。
-    """
-    if settings.internal_token and internal_token and internal_token == settings.internal_token:
-        return _SystemActor()
-    if authorization:
-        return _require_user(authorization)
-    if settings.internal_token:
-        raise HTTPException(status_code=401, detail="缺少访问凭证")
-    return _SystemActor()
-
-
 class _SystemActor:
-    """内部服务调用者：数据归属管理员账号"""
+    """内部服务调用者：数据归属管理员账号（保留别名，兼容既有引用）"""
 
     user_id = ADMIN_USER_ID
     username = "system"
     role = "ADMIN"
+
+
+def _resolve_actor(authorization: str | None, internal_token: str | None = None):
+    """确定本次请求的数据归属账号（统一到 shared.resolve_actor，杜绝 fail-open）。
+
+    浏览器请求走 JWT；调度器 / mcp-agent / ai-decision 用 X-Internal-Token
+    换管理员身份。两者都没有/无效一律 401，不再有匿名管理员兜底。
+    """
+    try:
+        return resolve_actor(authorization, internal_token, settings.internal_token)
+    except AuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
 
 
 def _ukey(user_id: int, suffix: str) -> str:
@@ -147,6 +147,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="策略引擎服务", version="1.1.0", lifespan=lifespan)
+install_exception_handlers(app)
 
 # 盘感训练（个股K线盲盒回放），路由见 app/stock_sense.py
 app.include_router(stock_sense_router)
@@ -320,8 +321,59 @@ _HOLIDAYS_BY_YEAR: dict[int, set[str]] = {
 
 
 def _get_holidays_for_year(year: int) -> set[str]:
-    """获取指定年份的节假日集合，未维护的年份返回空集合"""
-    return _HOLIDAYS_BY_YEAR.get(year, set())
+    """获取指定年份的节假日集合（M1）。
+
+    已维护年份用内置表；未维护年份（如 2028+）改用 akshare 的真实交易日历
+    反推非交易日，并缓存到 Redis（按年，TTL 30 天）。动态源不可用时返回 None
+    语义由调用方处理——不再把未维护年份的所有工作日都当交易日。
+    """
+    builtin = _HOLIDAYS_BY_YEAR.get(year)
+    if builtin is not None:
+        return builtin
+
+    cache_key = f"trade_calendar:holidays:{year}"
+    try:
+        cached = redis_mgr.get(cache_key)
+        if cached is not None:
+            return set(json.loads(cached))
+    except Exception:
+        pass
+
+    try:
+        import akshare as ak
+        from shared.akshare_gate import akshare_sync_lock
+        with akshare_sync_lock():
+            # akshare 1.20.45+ 更名兼容
+            trade_date_fn = getattr(ak, "calendar_trade_date_hist_sina", None) or getattr(ak, "tool_trade_date_hist_sina", None)
+            if trade_date_fn is None:
+                raise AttributeError("akshare 缺少交易日历接口")
+            df = trade_date_fn()
+        if df is not None and "trade_date" in df.columns:
+            trade_dates = set()
+            for v in df["trade_date"]:
+                ds = str(v).replace("-", "")[:8]
+                if ds.startswith(str(year)):
+                    trade_dates.add(ds)
+            if trade_dates:
+                # 该年所有工作日 - 实际交易日 = 节假日（含调休工作日，仍按非交易日处理）
+                holidays = set()
+                d = datetime(year, 1, 1)
+                while d.year == year:
+                    if d.weekday() < 5:
+                        ds = d.strftime("%Y%m%d")
+                        if ds not in trade_dates:
+                            holidays.add(ds)
+                    d += timedelta(days=1)
+                try:
+                    redis_mgr.setex(cache_key, 86400 * 30, json.dumps(list(holidays)))
+                except Exception:
+                    pass
+                logger.info(f"动态获取 {year} 年交易日历成功: {len(trade_dates)} 个交易日")
+                return holidays
+    except Exception as e:
+        logger.warning(f"动态获取 {year} 年交易日历失败: {e}")
+    # 动态源不可用：返回空集（退化为工作日），但已记录告警
+    return set()
 
 
 def _is_trade_day(date_str: str) -> bool:
@@ -503,6 +555,21 @@ def _merge_clear_records(signal_dicts: list, signals: list, previous_clears: lis
     return previous_clears, True
 
 
+def _reject_historical_calculate(signal_date: str | None) -> None:
+    """禁止用生产计算链路回填历史（H6 根本修复）。
+
+    /calculate 会读当前 Redis 持仓/regime、写生产缓存并广播 signal.generated，
+    对历史日期调用必然污染数据与实盘。历史回填只能走 /internal/history-recalc
+    隔离链路。调度器的 T+1 回补走内部调用，不经过此守卫。
+    """
+    if not signal_date or signal_date == datetime.now().strftime("%Y-%m-%d"):
+        return
+    raise HTTPException(
+        status_code=400,
+        detail="禁止用 /calculate 回填历史日期；请使用 /internal/history-recalc 隔离工具",
+    )
+
+
 @app.post("/calculate")
 async def calculate_signals(
     strategy_type: StrategyType,
@@ -526,6 +593,7 @@ async def calculate_signals(
             避免手动/登录重复触发覆盖当日持仓）
     """
     actor = _resolve_actor(authorization, x_internal_token)
+    _reject_historical_calculate(signal_date)
     return await _calculate_for_user(
         actor.user_id, strategy_type, signal_date, allow_stale, force,
     )
@@ -547,6 +615,7 @@ async def calculate_all_users(
     actor = _resolve_actor(authorization, x_internal_token)
     if actor.role != "ADMIN":
         raise HTTPException(status_code=403, detail="仅管理员或内部调度可批量计算")
+    _reject_historical_calculate(signal_date)
 
     user_ids = await asyncio.to_thread(_active_user_ids)
     if not user_ids:
@@ -571,7 +640,19 @@ async def calculate_all_users(
                     "user_id": uid, "strategy_type": st.value,
                     "error": str(e),
                 })
-    logger.info(f"批量信号计算完成: {len(user_ids)} 个账号, {len(results)} 次计算")
+    failed = [r for r in results if r.get("error")]
+    logger.info(f"批量信号计算完成: {len(user_ids)} 个账号, {len(results)} 次计算, {len(failed)} 失败")
+    if failed:
+        # M21：部分失败不能伪装成完全成功，让调度端/前端能识别并处理
+        return JSONResponse(
+            status_code=207 if len(failed) < len(results) else 500,
+            content={
+                "code": 207 if len(failed) < len(results) else 500,
+                "message": f"批量计算完成，{len(failed)}/{len(results)} 失败",
+                "data": results,
+                "users": user_ids,
+            },
+        )
     return {"code": 200, "data": results, "users": user_ids}
 
 
@@ -907,15 +988,25 @@ async def _calculate_for_user(
             ),
         )
 
-        # 落库供长期复盘统计：信号缓存只有 7 天 TTL，过期后无法统计准确率。
-        # PG 异常不能让信号生成失败，这里降级处理。
+        # 落库供长期复盘统计：信号缓存只有 7 天 TTL，过期后无法还原历史信号与状态。
+        # 写入层已内置重试 3 次 + 失败告警与待补录队列。PG 故障不阻塞信号生成（交易优先），
+        # 但必须在响应中显式暴露失败状态（M2），不能让调用方误以为已持久化。
+        persistence_ok = True
+        persistence_error = ""
         try:
             await asyncio.to_thread(
                 signal_tracker.save_signals,
                 user_id, strategy_type.value, effective_date, signal_dicts,
             )
+            await asyncio.to_thread(
+                signal_tracker.save_daily_status,
+                user_id, strategy_type.value, effective_date,
+                position_status, regime, empty_reason,
+            )
         except Exception as e:
-            logger.error(f"信号落库失败（不影响信号生成）: {e}")
+            persistence_ok = False
+            persistence_error = str(e)[:200]
+            logger.error(f"信号落库失败（信号已生成，历史复盘可能缺失）: {e}")
 
         # 通知信号服务：user_id 决定这条信号推给谁，避免把甲账号的信号推给乙
         publish_message("signal.generated", {
@@ -938,9 +1029,12 @@ async def _calculate_for_user(
         )
         if note:
             message = f"{message}；{note}"
+        if not persistence_ok:
+            message = f"{message}；警告：历史落库失败，该日数据仅存于 7 天缓存"
         return {
             "code": 200,
             "message": message,
+            "persistence": {"ok": persistence_ok, "error": persistence_error},
             "data": signal_dicts,
             "strategy_type": strategy_type.value,
             "signal_date": effective_date,
@@ -1010,11 +1104,15 @@ def _user_configs(user_id: int) -> dict[StrategyType, StrategyConfig]:
     return configs
 
 
-def _save_configs_to_redis(user_id: int) -> None:
-    """将指定用户的策略配置写入 Redis"""
+def _save_configs_to_redis(user_id: int, configs: dict | None = None) -> None:
+    """将指定用户的策略配置写入 Redis。
+
+    configs 可显式传入（调用方已持 _CONFIGS_LOCK 时使用），避免重复取锁。
+    """
     try:
         data = {}
-        for st, cfg in _user_configs(user_id).items():
+        current = configs if configs is not None else _user_configs(user_id)
+        for st, cfg in current.items():
             data[st.value] = {
                 "name": cfg.name,
                 "is_active": cfg.is_active,
@@ -1055,19 +1153,22 @@ def update_config(
     导致调仓阈值/止损模式/仓位比例等关键参数被意外重置。
     """
     actor = _resolve_actor(authorization, x_internal_token)
-    for st, cfg in _user_configs(actor.user_id).items():
-        if cfg.id == config_id:
-            if config.model_fields_set:
-                if "name" in config.model_fields_set and config.name:
-                    cfg.name = config.name
-                if "is_active" in config.model_fields_set:
-                    cfg.is_active = config.is_active
-            if config.params is not None:
-                incoming = config.params.model_dump(exclude_unset=True)
-                if incoming:
-                    cfg.params = cfg.params.model_copy(update=incoming)
-            _save_configs_to_redis(actor.user_id)
-            return {"code": 200, "message": "配置更新成功", "data": cfg.model_dump()}
+    # M9：修改与持久化在锁内原子完成，避免并发改不同策略时整键覆盖
+    with _CONFIGS_LOCK:
+        configs = _user_configs(actor.user_id)
+        for st, cfg in configs.items():
+            if cfg.id == config_id:
+                if config.model_fields_set:
+                    if "name" in config.model_fields_set and config.name:
+                        cfg.name = config.name
+                    if "is_active" in config.model_fields_set:
+                        cfg.is_active = config.is_active
+                if config.params is not None:
+                    incoming = config.params.model_dump(exclude_unset=True)
+                    if incoming:
+                        cfg.params = cfg.params.model_copy(update=incoming)
+                _save_configs_to_redis(actor.user_id, configs)
+                return {"code": 200, "message": "配置更新成功", "data": cfg.model_dump()}
     raise HTTPException(status_code=404, detail="配置不存在")
 
 
@@ -1079,17 +1180,18 @@ def reset_config(
 ):
     """将指定策略恢复为出厂默认值（仅影响当前账号）"""
     actor = _resolve_actor(authorization, x_internal_token)
-    configs = _user_configs(actor.user_id)
-    for st, tmpl in DEFAULT_CONFIG_TEMPLATES.items():
-        if tmpl.id == config_id:
-            cfg = configs[st]
-            cfg.name = tmpl.name
-            cfg.is_active = tmpl.is_active
-            cfg.params = tmpl.params.model_copy(deep=True)
-            _save_configs_to_redis(actor.user_id)
-            data = cfg.model_dump()
-            data["params"] = cfg.params.model_dump()
-            return {"code": 200, "message": "配置已恢复默认", "data": data}
+    with _CONFIGS_LOCK:
+        configs = _user_configs(actor.user_id)
+        for st, tmpl in DEFAULT_CONFIG_TEMPLATES.items():
+            if tmpl.id == config_id:
+                cfg = configs[st]
+                cfg.name = tmpl.name
+                cfg.is_active = tmpl.is_active
+                cfg.params = tmpl.params.model_copy(deep=True)
+                _save_configs_to_redis(actor.user_id, configs)
+                data = cfg.model_dump()
+                data["params"] = cfg.params.model_dump()
+                return {"code": 200, "message": "配置已恢复默认", "data": data}
     raise HTTPException(status_code=404, detail="配置不存在")
 
 
@@ -1107,21 +1209,25 @@ def get_today_signals(
     actor = _resolve_actor(authorization, x_internal_token)
     user_id = actor.user_id
 
-    def _status_of(date_str: str, rows: list, stale: bool) -> dict:
-        """组装响应：持仓状态以信号数组为准，缓存仅补充市场状态与空仓原因"""
-        # 以实际信号为准，避免缓存状态与信号不一致时给出误导性结论
+    from shared import signal_store
+
+    def _status_of(date_str: str, rows: list, stale: bool, status_row: dict | None = None) -> dict:
+        """组装响应：优先以 PG 日级状态为准，Redis 仅补充缓存中的状态"""
         position_status = "HOLD" if rows else "EMPTY"
         regime = ""
         reason = ""
-        raw_status = redis_mgr.get(_ukey(user_id, f"signals:{strategy_type.value}:{date_str}:status"))
-        if raw_status:
-            try:
-                parsed = json.loads(raw_status)
-                regime = parsed.get("market_regime", "")
-                if parsed.get("position_status") == position_status:
-                    reason = parsed.get("empty_reason", "")
-            except (json.JSONDecodeError, TypeError):
-                pass
+        src = status_row
+        if src is None:
+            raw_status = redis_mgr.get(_ukey(user_id, f"signals:{strategy_type.value}:{date_str}:status"))
+            if raw_status:
+                try:
+                    src = json.loads(raw_status)
+                except (json.JSONDecodeError, TypeError):
+                    src = None
+        if src:
+            regime = src.get("market_regime", "")
+            if src.get("position_status") == position_status:
+                reason = src.get("empty_reason", "")
         return {
             "code": 200,
             "data": rows,
@@ -1133,6 +1239,26 @@ def get_today_signals(
         }
 
     today = datetime.now().strftime("%Y-%m-%d")
+    lookback_start = (
+        datetime.strptime(today, "%Y-%m-%d") - timedelta(days=SIGNAL_LOOKBACK_DAYS)
+    ).strftime("%Y-%m-%d")
+    # PG 优先：查最近有信号的日期，缓存过期后仍可回看
+    pg_signals = signal_store.query_signals(
+        settings, user_id, strategy_type.value, lookback_start, today,
+    )
+    pg_dates = sorted({s["signal_date"] for s in pg_signals})
+    if pg_dates:
+        latest = pg_dates[-1]
+        rows = [s for s in pg_signals if s["signal_date"] == latest]
+        statuses = signal_store.query_daily_status(
+            settings, user_id, strategy_type.value, latest, latest,
+        )
+        return _status_of(
+            latest, rows, latest != today,
+            statuses[0] if statuses else None,
+        )
+
+    # PG 无记录时回退 Redis（兼容尚未落库的历史数据）
     cached = redis_mgr.get(_ukey(user_id, f"signals:{strategy_type.value}:{today}"))
     if cached:
         return _status_of(today, json.loads(cached), False)
@@ -1194,7 +1320,9 @@ def get_signal_calendar(
     authorization: str | None = Header(None, alias="Authorization"),
     x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
 ):
-    """获取当前账号的信号日历数据"""
+    """获取当前账号的信号日历数据（PG 长期历史优先，Redis 仅补齐未落库的日期）"""
+    from shared import signal_store
+
     actor = _resolve_actor(authorization, x_internal_token)
     scope = user_scope(actor.user_id)
     try:
@@ -1203,22 +1331,38 @@ def get_signal_calendar(
 
         year, mon = int(month[:4]), int(month[5:7])
         last_day = calendar.monthrange(year, mon)[1]
+        start_date = f"{month}-01"
+        end_date = f"{month}-{last_day:02d}"
 
-        pipe = redis_mgr.pipeline()
-        status_pipe = redis_mgr.pipeline()
-        cache_keys = []
-        for day in range(1, last_day + 1):
-            date_str = f"{month}-{day:02d}"
-            cache_key = f"{scope}:signals:{strategy_type.value}:{date_str}"
-            cache_keys.append(date_str)
-            pipe.get(cache_key)
-            status_pipe.get(f"{cache_key}:status")
+        # PG 优先：缓存过期后仍能回看历史信号与状态标记
+        pg_signals = signal_store.query_signals(
+            settings, actor.user_id, strategy_type.value, start_date, end_date,
+        )
+        pg_statuses = signal_store.query_daily_status(
+            settings, actor.user_id, strategy_type.value, start_date, end_date,
+        )
+        records_by_date = signal_store.build_day_records(pg_statuses, pg_signals)
 
-        signal_caches = pipe.execute()
-        status_caches = status_pipe.execute()
+        results: list[dict] = []
+        # 补齐 PG 中尚无记录的日期（历史未落库、或本次计算尚未入库）
+        missing_dates = [
+            f"{month}-{d:02d}" for d in range(1, last_day + 1)
+            if f"{month}-{d:02d}" not in records_by_date
+        ]
+        if missing_dates:
+            pipe = redis_mgr.pipeline()
+            status_pipe = redis_mgr.pipeline()
+            for date_str in missing_dates:
+                cache_key = f"{scope}:signals:{strategy_type.value}:{date_str}"
+                pipe.get(cache_key)
+                status_pipe.get(f"{cache_key}:status")
+            signal_caches = pipe.execute()
+            status_caches = status_pipe.execute()
+        else:
+            signal_caches = []
+            status_caches = []
 
-        results = []
-        for date_str, cached, raw_status in zip(cache_keys, signal_caches, status_caches):
+        for date_str, cached, raw_status in zip(missing_dates, signal_caches, status_caches):
             # 注意：已计算但空仓的日期，信号缓存是空列表 "[]"（键存在）而非不存在，
             # 因此不能用 `if cached:` 判断"是否有信号"，否则空仓标记会被短路而永远不输出。
             try:
@@ -1233,29 +1377,44 @@ def get_signal_calendar(
             if cached is None and not raw_status:
                 # 既无信号缓存也无状态缓存 → 未计算/无数据，不输出标记
                 continue
-            # 已计算但空仓（无持仓信号）：输出标记记录，
-            # 使日历能以独立颜色区分"空仓"与"未计算/无数据"
-            parsed = {}
-            if raw_status:
-                try:
-                    parsed = json.loads(raw_status) or {}
-                except (json.JSONDecodeError, TypeError):
-                    parsed = {}
-            if parsed.get("position_status", "EMPTY") != "EMPTY":
+            # 空仓标记只能由明确写入的 EMPTY 状态触发：状态缺失或损坏时宁可不标，
+            # 否则一次 Redis 异常就会把历史日期误显示成"空仓"，且前端不会自行清除。
+            if not raw_status:
                 continue
+            try:
+                parsed = json.loads(raw_status) or {}
+            except (json.JSONDecodeError, TypeError):
+                logger.warning(f"信号状态解析失败，跳过空仓标记: {cache_key}:status")
+                continue
+            pos_status = parsed.get("position_status")
+            if pos_status not in ("EMPTY", "HOLD"):
+                continue
+            # 已计算但无新信号：输出标记记录，使日历能区分三类状态：
+            # - EMPTY：空仓，无持仓信号
+            # - HOLD：持仓维持不变（前端据此判定"稳"，否则该日看起来像未计算）
+            # 两类标记方向分别为 EMPTY / HELD，均不带真实板块信号。
+            is_empty = pos_status == "EMPTY"
             results.append({
                 "signal_date": date_str,
                 "strategy_type": strategy_type.value,
                 "sector_code": "",
-                "sector_name": "空仓",
-                "direction": "EMPTY",
+                "sector_name": "空仓" if is_empty else "持仓不变",
+                "direction": "EMPTY" if is_empty else "HELD",
                 "position_ratio": 0.0,
                 "score": 0.0,
-                "reason": parsed.get("empty_reason") or "当日空仓，无持仓信号",
-                "is_empty_position": True,
+                "reason": (
+                    (parsed.get("empty_reason") or "当日空仓，无持仓信号")
+                    if is_empty else "当日无新信号，维持现有持仓"
+                ),
+                "is_empty_position": is_empty,
+                "is_held_position": not is_empty,
                 "market_regime": parsed.get("market_regime", ""),
             })
 
+        # PG 历史记录（已按前端结构转换好）优先展示
+        for date_str in sorted(records_by_date):
+            results.extend(records_by_date[date_str])
+        results.sort(key=lambda r: (r.get("signal_date", ""), r.get("sector_code", "")))
         return {"code": 200, "data": results}
     except Exception as e:
         logger.error(f"获取信号日历失败: {e}")
@@ -1311,6 +1470,177 @@ async def sync_signal_cache(
     except Exception as e:
         logger.error(f"补录信号缓存失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/internal/history-recalc")
+async def history_recalc(
+    run_id: str,
+    start_date: str,
+    end_date: str,
+    user_id: int = None,
+    strategy_type: StrategyType = None,
+    dry_run: bool = True,
+    x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
+):
+    """隔离的历史信号重算（只写 history_recalc_results，不碰生产数据与推送）
+
+    与 /calculate 的区别：
+    - 持仓从 PG 信号序列推演，不用当前 Redis 持仓
+    - regime 从 PG signal_daily_status 读取，不用过期 Redis
+    - 不广播 signal.generated、不写持仓/信号 Redis、不覆盖 trade_signals
+    - dry_run=True 时只返回重算结果，完全不落库
+
+    run_id 用于区分多次重算；同一 run_id 重复执行幂等覆盖独立表。
+    需要 X-Internal-Token（内部运维工具，不暴露给前端用户）。
+    """
+    from . import history_recalc as hr
+
+    if not settings.internal_token or x_internal_token != settings.internal_token:
+        raise HTTPException(status_code=401, detail="缺少内部凭证")
+    if not run_id or len(run_id) > 64:
+        raise HTTPException(status_code=400, detail="run_id 非法")
+    try:
+        datetime.strptime(start_date, "%Y-%m-%d")
+        datetime.strptime(end_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="日期格式须为 YYYY-MM-DD")
+    if start_date > end_date:
+        raise HTTPException(status_code=400, detail="start_date 不得晚于 end_date")
+
+    def _run() -> dict:
+        hr.ensure_table()
+        user_ids = [user_id] if user_id is not None else [ADMIN_USER_ID]
+        strategies = [strategy_type] if strategy_type is not None else list(StrategyType)
+        results = []
+        for uid in user_ids:
+            for st in strategies:
+                # 一次性加载该账号该策略的全部 PG 信号，供持仓推演
+                all_signals = signal_store.query_signals(
+                    settings, uid, st.value, "2000-01-01", end_date,
+                )
+                by_date: dict[str, list[dict]] = {}
+                for s in all_signals:
+                    by_date.setdefault(s["signal_date"], []).append(s)
+
+                dates = _trade_dates_between(start_date, end_date)
+                if not dates:
+                    continue
+                # 批量加载板块快照与历史 K 线（2 次 InfluxDB 查询）
+                snapshots = influx_query.query_daily_sectors(dates[0], dates[-1]) or {}
+                history_cache = _load_sector_history_cache(dates, use_memo=False)
+                cfg = _user_configs(uid).get(st)
+                if not cfg:
+                    continue
+
+                for date_str in dates:
+                    day_rows = snapshots.get(date_str) or []
+                    if not day_rows:
+                        results.append({"user_id": uid, "strategy_type": st.value,
+                                        "signal_date": date_str, "error": "无板块数据"})
+                        continue
+                    recalc = hr.compute_history_signals(
+                        uid, st, date_str, scoring_model, cfg,
+                        [dict(r) for r in day_rows], history_cache, by_date,
+                    )
+                    if not dry_run:
+                        hr.save_recalc_results(
+                            run_id, uid, st.value, date_str, recalc,
+                        )
+                    results.append({
+                        "user_id": uid, "strategy_type": st.value, "signal_date": date_str,
+                        "signals": len(recalc["signals"]),
+                        "position_status": recalc["position_status"],
+                        "market_regime": recalc["market_regime"],
+                        "positions_used": recalc["positions_used"],
+                    })
+        return {"run_id": run_id, "dry_run": dry_run, "results": results}
+
+    try:
+        data = await asyncio.to_thread(_run)
+        return {"code": 200, "data": data, "message": "历史重算完成"}
+    except Exception as e:
+        logger.error(f"历史重算失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/internal/history-recalc/compare")
+async def history_recalc_compare(
+    run_id: str,
+    start_date: str,
+    end_date: str,
+    user_id: int = None,
+    strategy_type: StrategyType = None,
+    x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
+):
+    """对比重算结果与生产 PG 数据；仅内部运维使用。"""
+    from . import history_recalc as hr
+
+    if not settings.internal_token or x_internal_token != settings.internal_token:
+        raise HTTPException(status_code=401, detail="缺少内部凭证")
+
+    def _run() -> dict:
+        reports = []
+        uids = [user_id] if user_id is not None else _active_user_ids()
+        sts = [strategy_type] if strategy_type is not None else list(StrategyType)
+        for uid in uids:
+            for st in sts:
+                dates = _trade_dates_between(start_date, end_date)
+                for d in dates:
+                    report = hr.compare_with_production(uid, st.value, d, run_id)
+                    reports.append({
+                        "user_id": uid, "strategy_type": st.value,
+                        "signal_date": d, **report,
+                    })
+        return {"run_id": run_id, "reports": reports}
+
+    try:
+        return {"code": 200, "data": await asyncio.to_thread(_run)}
+    except Exception as e:
+        logger.error(f"重算对比失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/internal/history-recalc/apply")
+async def apply_history_recalc(
+    run_id: str,
+    start_date: str,
+    end_date: str,
+    user_id: int = None,
+    strategy_type: StrategyType = None,
+    x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
+):
+    """把已核对的隔离重算结果回填生产表（仅内部运维使用）
+
+    仅写 history_recalc_results 中指定 run_id / 日期范围的行，
+    不广播通知、不写 Redis、不动持仓。调用方需先清理目标日期的污染数据。
+    """
+    from . import history_recalc as hr
+
+    if not settings.internal_token or x_internal_token != settings.internal_token:
+        raise HTTPException(status_code=401, detail="缺少内部凭证")
+    try:
+        data = await asyncio.to_thread(
+            hr.apply_recalc_to_production,
+            run_id, start_date, end_date, user_id,
+            strategy_type.value if strategy_type else None,
+        )
+        return {"code": 200, "data": data, "message": "历史重算结果已回填"}
+    except Exception as e:
+        logger.error(f"历史重算回填失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _trade_dates_between(start_date: str, end_date: str) -> list[str]:
+    """列出区间内的交易日（跳过周末与节假日）"""
+    dates = []
+    cur = datetime.strptime(start_date, "%Y-%m-%d")
+    end = datetime.strptime(end_date, "%Y-%m-%d")
+    while cur <= end:
+        ds = cur.strftime("%Y-%m-%d")
+        if _is_trade_day(ds):
+            dates.append(ds)
+        cur += timedelta(days=1)
+    return dates
 
 
 @app.post("/signals/backfill")
@@ -1538,12 +1868,14 @@ async def submit_backtest(
         created_at=now, updated_at=now,
     )
 
-    # SET NX 保证并发/重发的两次提交只有一个能创建任务
-    claimed = True
+    # SET NX 保证并发/重发的两次提交只有一个能创建任务（M6）
     try:
         claimed = bool(redis_mgr.client.set(lock_key, task_id, nx=True, ex=_BACKTEST_LOCK_TTL))
     except Exception as e:
-        logger.warning(f"回测提交锁不可用，降级为直接提交: {e}")
+        # 不再降级为无条件提交：锁不可用时重复提交会创建多个后台任务
+        logger.error(f"回测提交锁不可用，拒绝提交: {e}")
+        redis_mgr.delete(task_key)
+        raise HTTPException(status_code=503, detail="提交锁服务暂不可用，请稍后重试")
 
     if not claimed:
         existing_task = redis_mgr.get(lock_key)

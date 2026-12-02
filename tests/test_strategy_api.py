@@ -6,6 +6,12 @@ import pytest
 from services.strategy.app import main as strategy_main
 
 
+@pytest.fixture(autouse=True)
+def _disable_internal_token(monkeypatch):
+    """测试进程可能从根目录 .env 读到 INTERNAL_TOKEN，未带凭证的请求会被 401 拒绝。"""
+    monkeypatch.setattr(strategy_main.settings, "internal_token", "")
+
+
 class FakeRedis:
     def __init__(self):
         self.store = {}

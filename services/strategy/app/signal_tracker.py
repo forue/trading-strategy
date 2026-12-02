@@ -24,7 +24,10 @@ N 个交易日的真实收益。
 from __future__ import annotations
 
 import json
+import time
+import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import psycopg2
@@ -161,6 +164,28 @@ CREATE TABLE IF NOT EXISTS trade_signals (
 )
 """
 
+# 日级信号状态：空仓日 / 持仓不变日没有板块级信号行，必须单独持久化，
+# 否则 Redis 过期后日历无法还原 EMPTY / HELD 标记，复盘时历史日期会变成空白。
+_CREATE_SIGNAL_DAILY_STATUS = """
+CREATE TABLE IF NOT EXISTS signal_daily_status (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    signal_date DATE NOT NULL,
+    strategy_type VARCHAR(20) NOT NULL,
+    position_status VARCHAR(10) NOT NULL,
+    market_regime VARCHAR(20),
+    empty_reason TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_signal_daily_status UNIQUE(user_id, signal_date, strategy_type)
+)
+"""
+
+_CREATE_SIGNAL_DAILY_STATUS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_signal_daily_status_query
+    ON signal_daily_status (user_id, strategy_type, signal_date)
+"""
+
 
 def _enum_value(value: Any) -> str:
     """枚举成员转字符串
@@ -188,14 +213,18 @@ def ensure_schema() -> None:
     try:
         with conn.cursor() as cur:
             cur.execute(_CREATE_TRADE_SIGNALS)
+            cur.execute(_CREATE_SIGNAL_DAILY_STATUS)
             cur.execute(_CREATE_SIGNAL_OUTCOMES)
             cur.execute(_MIGRATE_SIGNAL_OUTCOMES)
             for stmt in _MIGRATE_USER_SCOPED_SIGNALS:
                 cur.execute(stmt)
             cur.execute(_PURGE_LEGACY_OUTCOMES)
             cur.execute(_CREATE_SIGNAL_OUTCOMES_INDEX)
+            cur.execute(_CREATE_SIGNAL_DAILY_STATUS_INDEX)
         conn.commit()
-        logger.info("信号跟踪表已就绪（trade_signals / signal_outcomes，按账号隔离）")
+        logger.info(
+            "信号跟踪表已就绪（trade_signals / signal_daily_status / signal_outcomes，按账号隔离）"
+        )
     except Exception as e:
         logger.error(f"创建信号跟踪表失败: {e}")
         raise
@@ -215,7 +244,7 @@ def purge_user_rows(user_id: int) -> dict[str, int]:
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            for table in ("signal_outcomes", "trade_signals"):
+            for table in ("signal_outcomes", "trade_signals", "signal_daily_status"):
                 cur.execute(f"DELETE FROM {table} WHERE user_id = %s", (int(user_id),))
                 deleted[table] = cur.rowcount
         conn.commit()
@@ -224,10 +253,55 @@ def purge_user_rows(user_id: int) -> dict[str, int]:
     return deleted
 
 
+# 落库重试与失败兜底：PG 故障不能静默丢信号，三次失败后写待补录文件并告警。
+_PG_WRITE_RETRIES = 3
+_PG_WRITE_BACKOFF_SECONDS = 0.5
+_PENDING_DIR = Path(__file__).resolve().parent.parent / "data"
+_PENDING_FILE = _PENDING_DIR / "pending_signal_writes.jsonl"
+# M12：待补录文件的追加与读-改-写必须互斥，否则并发重放会互相覆盖行。
+_PENDING_LOCK = threading.Lock()
+
+
+def _write_pending(kind: str, payload: dict) -> None:
+    """落库最终失败时写入待补录队列（JSONL，供 /signals/sync 重放）"""
+    with _PENDING_LOCK:
+        try:
+            _PENDING_DIR.mkdir(parents=True, exist_ok=True)
+            with _PENDING_FILE.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"kind": kind, **payload}, ensure_ascii=False) + "\n")
+            logger.error(f"[SIGNAL_PG_WRITE_FAILED] {kind} 已写入待补录队列: {_PENDING_FILE}")
+        except Exception as e:
+            logger.critical(f"[SIGNAL_PG_WRITE_FAILED] {kind} 待补录队列写入也失败: {e}")
+
+
+def _pg_write_with_retry(kind: str, payload: dict, fn, enqueue: bool = True) -> bool:
+    """带退避重试的 PG 写入，三次失败后入队告警。返回是否成功。
+
+    enqueue=False 用于重放场景：失败时保留原队列行即可，避免重复追加。
+    """
+    for attempt in range(1, _PG_WRITE_RETRIES + 1):
+        try:
+            fn()
+            return True
+        except Exception as e:
+            if attempt == _PG_WRITE_RETRIES:
+                if enqueue:
+                    _write_pending(kind, {**payload, "error": str(e)})
+                return False
+            logger.warning(f"{kind} 落库失败（{attempt}/{_PG_WRITE_RETRIES}），重试中: {e}")
+            time.sleep(_PG_WRITE_BACKOFF_SECONDS * attempt)
+    return False
+
+
 def save_signals(
     user_id: int, strategy_type: str, signal_date: str, signals: list[dict],
+    enqueue: bool = True, upsert: bool = True,
 ) -> int:
-    """把某个账号的信号写入 trade_signals（按业务唯一键幂等覆盖）
+    """把某个账号的信号写入 trade_signals。
+
+    Args:
+        upsert: True=覆盖已有行（实时计算）；False=只补缺失行（Redis 补录，
+                避免 7 天 TTL 内的旧缓存回滚已被隔离重算更正的历史数据）
 
     Returns:
         实际写入条数
@@ -255,26 +329,89 @@ def save_signals(
     if not rows:
         return 0
 
-    conn = _connect()
-    try:
-        with conn.cursor() as cur:
-            execute_values(cur, """
-                INSERT INTO trade_signals
-                    (user_id, signal_date, strategy_type, sector_code, sector_name,
-                     direction, position_ratio, score, reason)
-                VALUES %s
-                ON CONFLICT (user_id, signal_date, strategy_type, sector_code, direction)
-                DO UPDATE SET
-                    sector_name = EXCLUDED.sector_name,
-                    position_ratio = EXCLUDED.position_ratio,
-                    score = EXCLUDED.score,
-                    reason = EXCLUDED.reason
-            """, rows)
-        conn.commit()
-    finally:
-        conn.close()
-    logger.info(f"信号落库: user={user_id}, {strategy_type} {signal_date} 共 {len(rows)} 条")
-    return len(rows)
+    _insert_prefix = """
+        INSERT INTO trade_signals
+            (user_id, signal_date, strategy_type, sector_code, sector_name,
+             direction, position_ratio, score, reason)
+        VALUES %s
+        ON CONFLICT (user_id, signal_date, strategy_type, sector_code, direction)
+    """
+    _sql = _insert_prefix + (
+        "DO NOTHING" if not upsert else """
+        DO UPDATE SET
+            sector_name = EXCLUDED.sector_name,
+            position_ratio = EXCLUDED.position_ratio,
+            score = EXCLUDED.score,
+            reason = EXCLUDED.reason
+        """
+    )
+
+    def _insert() -> None:
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                execute_values(cur, _sql, rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+    ok = _pg_write_with_retry("trade_signals", {
+        "user_id": user_id, "strategy_type": strategy_type,
+        "signal_date": signal_date, "signals": signals,
+    }, _insert, enqueue=enqueue)
+    if ok:
+        logger.info(f"信号落库: user={user_id}, {strategy_type} {signal_date} 共 {len(rows)} 条")
+    return len(rows) if ok else 0
+
+
+def save_daily_status(
+    user_id: int, strategy_type: str, signal_date: str,
+    position_status: str, market_regime: str, empty_reason: str,
+    enqueue: bool = True, upsert: bool = True,
+) -> bool:
+    """持久化日级状态（EMPTY / HOLD），供日历与复盘还原历史标记。
+
+    upsert=False 时只补缺失行（Redis 补录专用），避免回滚已确认历史。
+    """
+    _sql = """
+        INSERT INTO signal_daily_status
+            (user_id, signal_date, strategy_type, position_status,
+             market_regime, empty_reason)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT (user_id, signal_date, strategy_type)
+    """ + (
+        "DO NOTHING" if not upsert else """
+        DO UPDATE SET
+            position_status = EXCLUDED.position_status,
+            market_regime = EXCLUDED.market_regime,
+            empty_reason = EXCLUDED.empty_reason,
+            updated_at = CURRENT_TIMESTAMP
+        """
+    )
+
+    def _upsert() -> None:
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(_sql, (
+                    int(user_id), signal_date, strategy_type, position_status,
+                    market_regime or "", empty_reason or "",
+                ))
+            conn.commit()
+        finally:
+            conn.close()
+
+    ok = _pg_write_with_retry("signal_daily_status", {
+        "user_id": user_id, "strategy_type": strategy_type, "signal_date": signal_date,
+        "position_status": position_status, "market_regime": market_regime,
+        "empty_reason": empty_reason,
+    }, _upsert, enqueue=enqueue)
+    if ok:
+        logger.info(
+            f"日级状态落库: user={user_id}, {strategy_type} {signal_date} "
+            f"{position_status}/{market_regime}"
+        )
+    return ok
 
 
 def sync_from_cache(lookback_days: int = 7, user_id: int | None = None) -> dict:
@@ -307,11 +444,77 @@ def sync_from_cache(lookback_days: int = 7, user_id: int | None = None) -> dict:
                 except (json.JSONDecodeError, TypeError):
                     skipped.append(f"user:{uid}:{strategy.value}:{date_str}")
                     continue
-                count += save_signals(uid, strategy.value, date_str, signals)
+                # 补录只填缺失行：绝不覆盖已由实时计算或隔离重算确认的历史（S8）
+                count += save_signals(uid, strategy.value, date_str, signals, upsert=False)
+                # 日级状态一并补录，否则空仓/持仓不变日仍然无法通过 PG 还原
+                raw_status = redis_mgr.get(f"{scope}:signals:{strategy.value}:{date_str}:status")
+                if raw_status:
+                    try:
+                        status = json.loads(raw_status) or {}
+                        if status.get("position_status") in ("EMPTY", "HOLD"):
+                            save_daily_status(
+                                uid, strategy.value, date_str,
+                                status["position_status"],
+                                status.get("market_regime", ""),
+                                status.get("empty_reason", ""),
+                                upsert=False,
+                            )
+                    except (json.JSONDecodeError, TypeError):
+                        skipped.append(f"user:{uid}:{strategy.value}:{date_str}:status")
             synced[f"user:{uid}:{strategy.value}"] = count
 
-    logger.info(f"信号缓存补录完成: {synced}")
-    return {"synced": synced, "skipped": skipped}
+    replayed = replay_pending_writes()
+    logger.info(f"信号缓存补录完成: {synced}, 待补录重放: {replayed}")
+    return {"synced": synced, "skipped": skipped, "replayed": replayed}
+
+
+def replay_pending_writes() -> int:
+    """重放待补录队列（M12：整个读-改-写周期加锁，避免并发重放互相覆盖）"""
+    with _PENDING_LOCK:
+        return _replay_pending_writes_locked()
+
+
+def _replay_pending_writes_locked() -> int:
+    """已持 _PENDING_LOCK 的重放实现"""
+    if not _PENDING_FILE.exists():
+        return 0
+    remaining: list[str] = []
+    replayed = 0
+    try:
+        lines = _PENDING_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        logger.error(f"读取待补录队列失败: {e}")
+        return 0
+    for line in lines:
+        try:
+            item = json.loads(line)
+            kind = item.get("kind")
+            if kind == "trade_signals":
+                save_signals(
+                    item["user_id"], item["strategy_type"], item["signal_date"],
+                    item["signals"], enqueue=False,
+                )
+            elif kind == "signal_daily_status":
+                save_daily_status(
+                    item["user_id"], item["strategy_type"], item["signal_date"],
+                    item["position_status"], item["market_regime"], item["empty_reason"],
+                    enqueue=False,
+                )
+            else:
+                remaining.append(line)
+                continue
+            replayed += 1
+        except Exception as e:
+            logger.warning(f"待补录重放失败，保留该行: {e}")
+            remaining.append(line)
+    try:
+        if remaining:
+            _PENDING_FILE.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+        else:
+            _PENDING_FILE.unlink(missing_ok=True)
+    except OSError as e:
+        logger.error(f"回写待补录队列失败: {e}")
+    return replayed
 
 
 def _to_float(value: Any) -> float:
@@ -533,16 +736,20 @@ def backfill_outcomes(
             if exit_price <= 0:
                 no_quote_signals.add(sig_key)
                 continue
+            from decimal import Decimal as _Decimal
             raw_return = exit_price / entry_price - 1
             direction_return = raw_return * sign
             net_return = direction_return - cost_rate
+            # L4：is_win 与落库 net_return 必须同精度同语义（胜=净收益>0），
+            # 否则 6 位舍入后 net_return=0 但 float 仍 >0 会导致统计口径不一致。
+            net_return_rounded = round(net_return, 6)
             rows.append((
                 sig_uid, sig["signal_date"], sig["strategy_type"], sig["sector_code"],
                 sig["direction"], horizon, quote_date,
                 round(entry_price, 4), round(exit_price, 4),
                 round(raw_return, 6), round(direction_return, 6),
-                round(cost_rate, 6), round(net_return, 6),
-                direction_return > 0,
+                round(cost_rate, 6), net_return_rounded,
+                _Decimal(str(net_return_rounded)) > 0,
             ))
 
     if rows:

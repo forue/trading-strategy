@@ -82,6 +82,9 @@ def _bear_market_rows() -> list:
 @pytest.fixture
 def env(monkeypatch):
     state = {}
+    # 测试进程从根目录 .env 读到 INTERNAL_TOKEN，未带凭证的请求会被 401 拒绝；
+    # 这里显式关闭，使测试不依赖本地环境配置。
+    monkeypatch.setattr(strategy_main.settings, "internal_token", "")
 
     def _build(initial_redis: dict = None):
         state["redis"] = FakeRedis(initial_redis)
@@ -109,8 +112,8 @@ def test_confirmed_bear_emits_clear_signals(env):
     """连续确认 BEAR 且持有仓位 → 生成清仓卖出信号"""
     positions = {"THS881155": 0.4, "THS881156": 0.3}
     client = env["build"]({
-        "positions:MODERATE": json.dumps(positions),
-        f"market_regime:MODERATE:{PREV_DAY}": "BEAR",  # 上一交易日已为 BEAR
+        "user:1:positions:MODERATE": json.dumps(positions),
+        f"user:1:market_regime:MODERATE:{PREV_DAY}": "BEAR",  # 上一交易日已为 BEAR
     })
 
     resp = client.post(f"/calculate?strategy_type=MODERATE&signal_date={TRADE_DAY}")
@@ -124,13 +127,13 @@ def test_confirmed_bear_emits_clear_signals(env):
     assert payload["position_status"] == "EMPTY"
     assert payload["market_regime"] == "BEAR"
     # 清仓后持仓应被清空
-    assert json.loads(env["redis"].store["positions:MODERATE"]) == {}
+    assert json.loads(env["redis"].store["user:1:positions:MODERATE"]) == {}
 
 
 def test_single_day_bear_does_not_sell(env):
     """仅单日 BEAR（未达连续确认天数）→ 只不买入，不主动清仓"""
     positions = {"THS881155": 0.4}
-    client = env["build"]({"positions:MODERATE": json.dumps(positions)})
+    client = env["build"]({"user:1:positions:MODERATE": json.dumps(positions)})
 
     resp = client.post(f"/calculate?strategy_type=MODERATE&signal_date={TRADE_DAY}")
     payload = resp.json()
@@ -140,7 +143,7 @@ def test_single_day_bear_does_not_sell(env):
     assert buy_signals == [], "普跌市场不应买入"
     assert sell_signals == [], "未确认 BEAR 不应触发清仓"
     # 持仓维持不变
-    assert json.loads(env["redis"].store["positions:MODERATE"]) == positions
+    assert json.loads(env["redis"].store["user:1:positions:MODERATE"]) == positions
     assert payload["position_status"] == "HOLD"
 
 
@@ -164,8 +167,8 @@ def test_signals_today_reports_empty_status(env):
 
     # 1) 已计算且空仓
     client = env["build"]({
-        f"signals:MODERATE:{today}": "[]",
-        f"signals:MODERATE:{today}:status": json.dumps(
+        f"user:1:signals:MODERATE:{today}": "[]",
+        f"user:1:signals:MODERATE:{today}:status": json.dumps(
             {"position_status": "EMPTY", "market_regime": "BEAR",
              "empty_reason": "市场判定熊市，空仓观望", "signal_date": today},
             ensure_ascii=False,
@@ -177,15 +180,15 @@ def test_signals_today_reports_empty_status(env):
     assert payload["market_regime"] == "BEAR"
 
     # 2) 持有信号
-    env["redis"].store[f"signals:MODERATE:{today}"] = json.dumps(
+    env["redis"].store[f"user:1:signals:MODERATE:{today}"] = json.dumps(
         [{"sector_code": "THS881155", "direction": "BUY"}]
     )
     payload = client.get("/signals/today?strategy_type=MODERATE").json()
     assert payload["position_status"] == "HOLD"
 
     # 3) 无任何缓存 → 未计算
-    env["redis"].store.pop(f"signals:MODERATE:{today}", None)
-    env["redis"].store.pop(f"signals:MODERATE:{today}:status", None)
+    env["redis"].store.pop(f"user:1:signals:MODERATE:{today}", None)
+    env["redis"].store.pop(f"user:1:signals:MODERATE:{today}:status", None)
     payload = client.get("/signals/today?strategy_type=MODERATE").json()
     assert payload["position_status"] == "NO_DATA"
 
