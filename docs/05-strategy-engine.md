@@ -806,12 +806,15 @@ store 以 `deep watch` 持久化到 `sessionStorage`（key `replay-task-card`）
 
 **`GET /data/replay/heatmap`**：一次范围查询后由服务端按板块聚合，返回
 `{dates, days, sectors:[{sector_name, main_net_inflow, index_change_pct, days}]}`，按
-`main_net_inflow` 降序。
+`main_net_inflow` 降序。`days` 参数表示**最近 N 个有数据的交易日**（前端按钮文案仍为
+5日/10日/20日，无需改动），交易日取自 `influx_query.get_trading_dates()`；不再按自然日
+回退，避免跨周末或节假日时样本数量漂移导致板块排序不可比。请求的 N 超过可用交易日数时
+返回全部。
 
-前端原来按 `dates` 逐日调 `/data/replay/day/{date}`（5/10/20 日 = 5/7/15 个串行请求，
+前端原来按 `dates` 逐日调 `/data/replay/day/{date}`（5/10/20 个交易日 = 同样数量的串行请求，
 合计 1.3~3.3 秒），聚合口径是"每个板块在出现过的交易日上取算术平均，缺失字段按 0 计入"，
 服务端保持同一口径，因此数值与逐日聚合完全一致（实测差异 < 1e-6，只是浮点累加顺序）。
-接口耗时：5 日 0.28s、10 日 0.28s、20 日 0.40s。
+接口耗时：5 个交易日 0.28s、10 个 0.28s、20 个 0.40s。
 
 **批量取数与日期范围查询的两个性能点**
 

@@ -3,7 +3,7 @@
 这 5 个端点只依赖 influx_query 单例，不持有进程内缓存、不参与账号鉴权，
 是最先可以安全分离的纯查询模块。路径保持 /data/replay/* 不变。
 """
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
 from loguru import logger
@@ -74,18 +74,21 @@ def get_replay_day_data(date: str, sector_code: str = None):
 
 @router.get("/data/replay/heatmap")
 def get_replay_heatmap(days: int = 5):
-    """板块资金流热力图：一次范围查询后在服务端按板块聚合
+    """板块资金流热力图：按最近 days 个有数据的交易日，一次范围查询后服务端聚合
 
-    前端原来逐日拉 /data/replay/day/{date}（5/10/20 个串行请求，每个 0.1~0.34s），
-    这里一次 InfluxQL 取回区间数据，聚合口径与前端保持一致：
-    每个板块在所有出现过的交易日上取算术平均，缺失字段按 0 计入。
+    days 是交易日个数（前端按钮仍显示 5日/10日/20日），不再按自然日回退：
+    跨周末或节假日时自然日窗口的实际样本数会漂移，板块排序失去可比性。
+    交易日取自 influx_query.get_trading_dates()（库里有 index_close 数据的日期）。
+    聚合口径与前端保持一致：每个板块在所有出现过的交易日上取算术平均，缺失字段按 0 计入。
     """
     try:
         days = max(1, min(int(days), 60))
-        end_date = datetime.now().strftime("%Y-%m-%d")
-        start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-        daily_data = influx_query.query_daily_sectors(start_date, end_date)
-        dates = sorted(daily_data.keys())
+        trading_dates = influx_query.get_trading_dates()
+        if not trading_dates:
+            return {"code": 200, "data": {"dates": [], "days": days, "sectors": []}}
+        selected = trading_dates[-days:]
+        daily_data = influx_query.query_daily_sectors(selected[0], selected[-1])
+        dates = [d for d in selected if d in daily_data]
 
         acc: dict[str, dict] = {}
         for date in dates:
