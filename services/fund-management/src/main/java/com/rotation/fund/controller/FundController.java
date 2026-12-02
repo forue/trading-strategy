@@ -12,6 +12,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -221,10 +222,43 @@ public class FundController {
         Map<String, Object> stats = new HashMap<>();
         stats.put("total_return_pct", totalReturn);
         stats.put("max_drawdown_pct", BigDecimal.ZERO);
-        stats.put("annual_return_pct", BigDecimal.ZERO);
-        stats.put("sharpe_ratio", BigDecimal.ZERO);
         stats.put("start_date", firstNav.getNavDate().toString());
         stats.put("end_date", lastNav.getNavDate().toString());
+
+        // 年化收益与夏普（M3）：基于累计净值序列与日收益序列计算，不再恒为 0
+        long spanDays = java.time.temporal.ChronoUnit.DAYS.between(
+                firstNav.getNavDate(), lastNav.getNavDate());
+        if (spanDays > 0 && lastNav.getCumulativeReturn() != null) {
+            double years = spanDays / 365.25;
+            double growth = 1 + lastNav.getCumulativeReturn().doubleValue();
+            if (growth > 0) {
+                double annual = (Math.pow(growth, 1.0 / years) - 1) * 100;
+                stats.put("annual_return_pct", BigDecimal.valueOf(annual)
+                        .setScale(2, RoundingMode.HALF_UP));
+            } else {
+                stats.put("annual_return_pct", BigDecimal.valueOf(-100));
+            }
+        } else {
+            stats.put("annual_return_pct", BigDecimal.ZERO);
+        }
+
+        // 夏普比率：日均收益 / 日收益标准差 × √252（无风险利率按 0 简化）
+        double[] dailyReturns = navList.stream()
+                .map(n -> n.getDailyReturn() != null ? n.getDailyReturn().doubleValue() : 0.0)
+                .mapToDouble(Double::doubleValue).toArray();
+        if (dailyReturns.length > 1) {
+            double mean = 0;
+            for (double r : dailyReturns) mean += r;
+            mean /= dailyReturns.length;
+            double variance = 0;
+            for (double r : dailyReturns) variance += (r - mean) * (r - mean);
+            variance /= (dailyReturns.length - 1);
+            double std = Math.sqrt(variance);
+            double sharpe = std > 1e-12 ? mean / std * Math.sqrt(252) : 0;
+            stats.put("sharpe_ratio", BigDecimal.valueOf(sharpe).setScale(2, RoundingMode.HALF_UP));
+        } else {
+            stats.put("sharpe_ratio", BigDecimal.ZERO);
+        }
 
         // 峰值（peak）为 0 时必须跳过：空账户（未入金、无持仓）的净值记录 total_assets=0，
         // 直接用 peak 做除数会抛 ArithmeticException(/ by zero) 导致接口 500。
@@ -260,6 +294,18 @@ public class FundController {
             @RequestParam String endDate,
             @RequestHeader(value = "X-User-Id", defaultValue = "1") Long userId) {
         List<Position> positions = positionRepository.findByUserIdAndStatus(userId, "CLOSED");
+        // 应用筛选参数（M3）：strategyType 与日期区间此前声明后完全未使用
+        java.time.LocalDate from = java.time.LocalDate.parse(startDate);
+        java.time.LocalDate to = java.time.LocalDate.parse(endDate);
+        positions = positions.stream()
+                .filter(p -> p.getClosedAt() != null)
+                .filter(p -> {
+                    java.time.LocalDate closed = p.getClosedAt().toLocalDate();
+                    return !closed.isBefore(from) && !closed.isAfter(to);
+                })
+                .filter(p -> strategyType == null || strategyType.isBlank()
+                        || strategyType.equals(p.getStrategyType()))
+                .toList();
         List<Map<String, Object>> attribution = new ArrayList<>();
         if (positions.isEmpty()) {
             return ResponseEntity.ok(Map.of("code", 200, "data", attribution, "message", "无持仓数据"));
@@ -296,15 +342,26 @@ public class FundController {
     }
 
     @PostMapping("/transfer")
+    @Transactional
     public ResponseEntity<?> createTransfer(@RequestBody Map<String, Object> body,
                                            @RequestHeader(value = "X-User-Id", defaultValue = "1") Long userId) {
+        // 幂等（H5）：客户端可传 idempotency_key，重复提交直接返回已有记录
+        String idemKey = body.get("idempotency_key") != null
+                ? String.valueOf(body.get("idempotency_key")) : null;
+        if (idemKey != null && !idemKey.isBlank()) {
+            var existing = bankTransferRepository.findByUserIdAndIdempotencyKey(userId, idemKey);
+            if (existing.isPresent()) {
+                return ResponseEntity.ok(Map.of("code", 200, "message", "转账记录已存在", "data", existing.get()));
+            }
+        }
         BankTransfer transfer = new BankTransfer();
         transfer.setUserId(userId);
         transfer.setTransferDate(LocalDate.parse((String) body.get("transfer_date")));
         transfer.setDirection((String) body.get("direction"));
         transfer.setAmount(new BigDecimal(body.get("amount").toString()));
         transfer.setRemark((String) body.getOrDefault("remark", ""));
-        bankTransferRepository.save(transfer);
+        transfer.setIdempotencyKey(idemKey);
+        bankTransferRepository.saveAndFlush(transfer);
         accountNavService.refreshSummaryCache(userId);
 
         return ResponseEntity.ok(Map.of("code", 200, "message", "转账记录已创建", "data", transfer));

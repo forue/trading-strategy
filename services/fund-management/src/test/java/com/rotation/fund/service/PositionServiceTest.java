@@ -41,8 +41,7 @@ class PositionServiceTest {
 
     @Test
     void openPosition_calculatesQuantityAndCosts() {
-        when(bankTransferRepository.findByUserIdOrderByTransferDateDesc(1L))
-                .thenReturn(List.of(deposit("1000000")));
+        when(bankTransferRepository.sumNetDeposit(1L)).thenReturn(new BigDecimal("1000000"));
         when(tradeRepository.findByUserIdOrderByTradedAtDesc(1L)).thenReturn(List.of());
         when(etfCodeValidator.validate(any(), any()))
                 .thenReturn(EtfCodeValidator.ValidationResult.ok("512800"));
@@ -71,8 +70,7 @@ class PositionServiceTest {
 
     @Test
     void openPosition_roundsDownToLotSize() {
-        when(bankTransferRepository.findByUserIdOrderByTransferDateDesc(1L))
-                .thenReturn(List.of(deposit("100000")));
+        when(bankTransferRepository.sumNetDeposit(1L)).thenReturn(new BigDecimal("100000"));
         when(tradeRepository.findByUserIdOrderByTradedAtDesc(1L)).thenReturn(List.of());
         when(etfCodeValidator.validate(any(), any()))
                 .thenReturn(EtfCodeValidator.ValidationResult.ok("512800"));
@@ -91,8 +89,7 @@ class PositionServiceTest {
 
     @Test
     void getCash_deductsCostsAndTotalAssetsReflectsProfit() {
-        when(bankTransferRepository.findByUserIdOrderByTransferDateDesc(1L))
-                .thenReturn(List.of(deposit("1000000")));
+        when(bankTransferRepository.sumNetDeposit(1L)).thenReturn(new BigDecimal("1000000"));
         Trade buy = new Trade();
         buy.setDirection("BUY");
         buy.setAmount(new BigDecimal("500000"));

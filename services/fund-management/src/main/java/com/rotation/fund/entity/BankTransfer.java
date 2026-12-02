@@ -29,6 +29,10 @@ public class BankTransfer {
     @Column(length = 100)
     private String remark;
 
+    /** 幂等键：同一笔转账重复提交只落一行（H5） */
+    @Column(name = "idempotency_key", length = 64)
+    private String idempotencyKey;
+
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;
 

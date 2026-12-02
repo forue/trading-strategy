@@ -40,16 +40,9 @@ public class PositionService {
 
     /** 净入金 = Σ入金 − Σ出金 */
     public BigDecimal getNetDeposit(Long userId) {
-        List<BankTransfer> transfers = bankTransferRepository.findByUserIdOrderByTransferDateDesc(userId);
-        BigDecimal net = BigDecimal.ZERO;
-        for (BankTransfer t : transfers) {
-            if ("DEPOSIT".equals(t.getDirection())) {
-                net = net.add(nz(t.getAmount()));
-            } else {
-                net = net.subtract(nz(t.getAmount()));
-            }
-        }
-        return net;
+        // M15：聚合查询替代全表加载（原来 getCash 还会再查一次）
+        BigDecimal net = bankTransferRepository.sumNetDeposit(userId);
+        return net != null ? net : BigDecimal.ZERO;
     }
 
     /** 当前持仓市值 = Σ(数量 × 当前价，当前价缺失时回退均价) */
