@@ -1,0 +1,131 @@
+{
+  "trend_break": {
+    "start": "2026-09-01",
+    "end": "2026-10-31",
+    "params": {
+      "stop_loss_mode": "trend_break",
+      "trend_ma_days": 60,
+      "ma_stop_loss": 0.02
+    },
+    "keyword": "趋势破位止损",
+    "trigger_count": 3,
+    "trigger_digest": "67d82295a62b5e1aff459ea52b1d246f3340e4befbb8976bb376afd68e8bb697",
+    "nav_digest": "c68989e12aa4a5e70b9a83b289bf6d341f7c44681f2dfee9d412713ad90eb8c8",
+    "metrics": {
+      "total_return": -0.1318,
+      "max_drawdown": 0.1474,
+      "trade_count": 40.0,
+      "trade_count_actual": 40.0
+    }
+  },
+  "fixed_dd": {
+    "start": "2026-09-01",
+    "end": "2026-10-31",
+    "params": {
+      "stop_loss": 0.01,
+      "trailing_stop_loss": 0,
+      "max_drawdown_stop": 0,
+      "benchmark_stop_loss": 0,
+      "ma_stop_loss": 0,
+      "stop_loss_mode": "fixed"
+    },
+    "keyword": "固定回撤止损",
+    "trigger_count": 20,
+    "trigger_digest": "1e580ccfa993bbd86c11bd735cfc80ea5d47f0f510b7d7a02fa2e24b45fac8ac",
+    "nav_digest": "4096eec7d80ec110f0ee5d100ec4804d6eb1657539781e0ee08c10ed24d289b5",
+    "metrics": {
+      "total_return": -0.1374,
+      "max_drawdown": 0.1492,
+      "trade_count": 63.0,
+      "trade_count_actual": 63.0
+    }
+  },
+  "trailing": {
+    "start": "2026-09-01",
+    "end": "2026-10-31",
+    "params": {
+      "stop_loss": 0,
+      "trailing_stop_loss": 0.01,
+      "max_drawdown_stop": 0,
+      "benchmark_stop_loss": 0,
+      "ma_stop_loss": 0,
+      "stop_loss_mode": "fixed"
+    },
+    "keyword": "移动止损",
+    "trigger_count": 20,
+    "trigger_digest": "96ea650f48eb41c908d80819c68be304a67da5ee223313cead26aa70e1459e03",
+    "nav_digest": "4096eec7d80ec110f0ee5d100ec4804d6eb1657539781e0ee08c10ed24d289b5",
+    "metrics": {
+      "total_return": -0.1374,
+      "max_drawdown": 0.1492,
+      "trade_count": 63.0,
+      "trade_count_actual": 63.0
+    }
+  },
+  "max_dd": {
+    "start": "2026-09-01",
+    "end": "2026-10-31",
+    "params": {
+      "stop_loss": 0,
+      "trailing_stop_loss": 0,
+      "max_drawdown_stop": 0.01,
+      "benchmark_stop_loss": 0,
+      "ma_stop_loss": 0,
+      "stop_loss_mode": "fixed"
+    },
+    "keyword": "最大回撤止损",
+    "trigger_count": 19,
+    "trigger_digest": "2a2f6045ef3c17dd15d3da9bdb59904e817ebe3f78fe30799435861365c9179f",
+    "nav_digest": "8875a34880d637c45a973d9206e89768f58a1ba95c4f2340065dece80b8949c5",
+    "metrics": {
+      "total_return": -0.1303,
+      "max_drawdown": 0.146,
+      "trade_count": 68.0,
+      "trade_count_actual": 68.0
+    }
+  },
+  "benchmark": {
+    "start": "2026-04-01",
+    "end": "2026-05-31",
+    "params": {
+      "stop_loss": 0,
+      "trailing_stop_loss": 0,
+      "max_drawdown_stop": 0,
+      "benchmark_stop_loss": 0.01,
+      "ma_stop_loss": 0,
+      "stop_loss_mode": "fixed"
+    },
+    "keyword": "基准相对止损",
+    "trigger_count": 8,
+    "trigger_digest": "71de29f15c30632e08785a4822dc9791350ef584cce1003127290da739a263ed",
+    "nav_digest": "5a7048de94482a3aa04c4c31e06e3d316760db58bcb7bac50e25c3e64652f3d3",
+    "metrics": {
+      "total_return": 0.1058,
+      "max_drawdown": 0.0514,
+      "trade_count": 50.0,
+      "trade_count_actual": 50.0
+    }
+  },
+  "emergency": {
+    "start": "2025-09-01",
+    "end": "2025-10-31",
+    "params": {
+      "stop_loss": 0,
+      "trailing_stop_loss": 0,
+      "max_drawdown_stop": 0,
+      "benchmark_stop_loss": 0,
+      "ma_stop_loss": 0,
+      "stop_loss_mode": "fixed"
+    },
+    "keyword": "紧急退出",
+    "trigger_count": 8,
+    "trigger_digest": "439e8eeff40ebbe6b390c86f9744df4ba5d6dcfdbf7afb71b82a250a94ac1d87",
+    "nav_digest": "1df1173b504950137de40e3f4939b171cd2e1660d47f647ff120f81da6e24fbc",
+    "metrics": {
+      "total_return": -0.0611,
+      "max_drawdown": 0.0731,
+      "trade_count": 43.0,
+      "trade_count_actual": 43.0
+    }
+  }
+}
