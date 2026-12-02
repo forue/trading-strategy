@@ -8,6 +8,22 @@ from loguru import logger
 from .config import settings
 
 
+def _parse_point_time(date_str) -> datetime | None:
+    """解析数据点时间；无效日期返回 None（M13）。
+
+    绝不能用 datetime.now() 兜底：那会把坏日期的数据写成"今天"的历史点，
+    静默污染时序库。调用方跳过该点并告警即可。
+    """
+    if not date_str or not isinstance(date_str, str):
+        return None
+    try:
+        if len(date_str) == 8:
+            return datetime.strptime(date_str, "%Y%m%d")
+        return datetime.strptime(date_str, "%Y-%m-%d")
+    except (ValueError, TypeError):
+        return None
+
+
 def _clean_nan_records(df) -> list[dict]:
     """DataFrame 转 records，清理 NaN/Inf 值（JSON 不支持）"""
     import pandas as pd
@@ -55,14 +71,10 @@ class InfluxDBManager:
         points = []
         for item in data:
             # 将日期字符串转为datetime对象作为时间戳
-            date_str = item.get("date", "")
-            try:
-                if len(date_str) == 8:  # YYYYMMDD
-                    dt = datetime.strptime(date_str, "%Y%m%d")
-                else:  # YYYY-MM-DD
-                    dt = datetime.strptime(date_str, "%Y-%m-%d")
-            except (ValueError, TypeError):
-                dt = datetime.now()
+            dt = _parse_point_time(item.get("date", ""))
+            if dt is None:
+                logger.warning(f"[INVALID_DATE] 跳过无效日期的数据点: {item.get('date')!r}")
+                continue
 
             point = (
                 Point("sector_capital_flow")
@@ -110,14 +122,10 @@ class InfluxDBManager:
         """
         points = []
         for item in data:
-            date_str = item.get("date", "")
-            try:
-                if len(date_str) == 8:
-                    dt = datetime.strptime(date_str, "%Y%m%d")
-                else:
-                    dt = datetime.strptime(date_str, "%Y-%m-%d")
-            except (ValueError, TypeError):
-                dt = datetime.now()
+            dt = _parse_point_time(item.get("date", ""))
+            if dt is None:
+                logger.warning(f"[INVALID_DATE] 跳过无效日期的数据点: {item.get('date')!r}")
+                continue
 
             point = (
                 Point("sector_kline")
@@ -146,14 +154,10 @@ class InfluxDBManager:
         """
         points = []
         for item in data:
-            date_str = item.get("date", "")
-            try:
-                if len(date_str) == 8:
-                    dt = datetime.strptime(date_str, "%Y%m%d")
-                else:
-                    dt = datetime.strptime(date_str, "%Y-%m-%d")
-            except (ValueError, TypeError):
-                dt = datetime.now()
+            dt = _parse_point_time(item.get("date", ""))
+            if dt is None:
+                logger.warning(f"[INVALID_DATE] 跳过无效日期的数据点: {item.get('date')!r}")
+                continue
 
             point = (
                 Point("etf_quote")
@@ -178,14 +182,10 @@ class InfluxDBManager:
         """
         points = []
         for item in data:
-            date_str = item.get("date", "")
-            try:
-                if len(date_str) == 8:
-                    dt = datetime.strptime(date_str, "%Y%m%d")
-                else:
-                    dt = datetime.strptime(date_str, "%Y-%m-%d")
-            except (ValueError, TypeError):
-                dt = datetime.now()
+            dt = _parse_point_time(item.get("date", ""))
+            if dt is None:
+                logger.warning(f"[INVALID_DATE] 跳过无效日期的数据点: {item.get('date')!r}")
+                continue
 
             close = item.get("close")
             if close is None:
@@ -214,14 +214,10 @@ class InfluxDBManager:
         """
         points = []
         for item in data:
-            date_str = item.get("date", "")
-            try:
-                if len(date_str) == 8:
-                    dt = datetime.strptime(date_str, "%Y%m%d")
-                else:
-                    dt = datetime.strptime(date_str, "%Y-%m-%d")
-            except (ValueError, TypeError):
-                dt = datetime.now()
+            dt = _parse_point_time(item.get("date", ""))
+            if dt is None:
+                logger.warning(f"[INVALID_DATE] 跳过无效日期的数据点: {item.get('date')!r}")
+                continue
 
             close = item.get("close")
             if close is None:
@@ -249,14 +245,10 @@ class InfluxDBManager:
         """
         points = []
         for item in data:
-            date_str = item.get("date", "")
-            try:
-                if len(date_str) == 8:  # YYYYMMDD
-                    dt = datetime.strptime(date_str, "%Y%m%d")
-                else:  # YYYY-MM-DD
-                    dt = datetime.strptime(date_str, "%Y-%m-%d")
-            except (ValueError, TypeError):
-                dt = datetime.now()
+            dt = _parse_point_time(item.get("date", ""))
+            if dt is None:
+                logger.warning(f"[INVALID_DATE] 跳过无效日期的数据点: {item.get('date')!r}")
+                continue
 
             point = (
                 Point("north_bound_flow")

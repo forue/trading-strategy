@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from .config import settings
 from .collector import data_collector
 from .influx_client import influx_manager
-from shared import RabbitMQManager, success_response, error_response
+from shared import RabbitMQManager, install_exception_handlers, success_response, error_response
 from shared.sector_etf_map import SECTOR_MAP, SECTOR_ETF_MAP, SECTOR_ETF_CANDIDATES
 
 # 配置日志
@@ -27,6 +27,7 @@ logger.remove()
 logger.add(sys.stderr, level=settings.log_level)
 
 app = FastAPI(title="数据采集服务", version="1.1.0")
+install_exception_handlers(app)
 
 # 初始化 RabbitMQ 连接管理器
 rmq = RabbitMQManager()

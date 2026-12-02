@@ -376,7 +376,11 @@ class DataCollector:
             if cache_age < 3600:
                 return self._trade_dates_cache
         try:
-            df = ak.tool_trade_date_hist_sina()
+            # akshare 1.20.45+ 将 tool_trade_date_hist_sina 更名为 calendar_trade_date_hist_sina
+            trade_date_fn = getattr(ak, "calendar_trade_date_hist_sina", None) or getattr(ak, "tool_trade_date_hist_sina", None)
+            if trade_date_fn is None:
+                raise AttributeError("akshare 缺少交易日历接口")
+            df = trade_date_fn()
             if df is not None and not df.empty:
                 dates = df.iloc[:, 0].tolist()
                 self._trade_dates_cache = [
