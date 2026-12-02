@@ -98,9 +98,9 @@ def _run_backtest_with_mock(daily_data, dates, params, initial_capital=1000000,
     if signal_fn is None:
         signal_fn = _make_signals
 
-    with patch("strategy.app.main.scoring_model") as mock_scoring:
+    with patch("strategy.app.backtest_engine.scoring_model") as mock_scoring:
         mock_scoring.calculate_daily_signals.side_effect = signal_fn
-        from strategy.app.main import _run_backtest_core
+        from strategy.app.backtest_engine import _run_backtest_core
         return _run_backtest_core(
             daily_data, dates, StrategyType.MODERATE, params, initial_capital,
             return_full=True, sh_index_returns=sh_returns,
