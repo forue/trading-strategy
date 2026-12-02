@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     # 用该密钥换取"内部调度"身份（数据归属管理员），不再依赖匿名访问
     internal_token: str = ""
 
+    # 用户态 JWT 验签密钥：管理端点支持前端 ADMIN 用户以 Bearer token 访问
+    jwt_secret: str = ""
+
     # Logging
     log_level: str = "INFO"
 

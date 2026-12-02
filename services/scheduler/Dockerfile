@@ -8,9 +8,9 @@ FROM python:3.11-slim
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl && \
-    # 安装 Docker CLI（用于读取其他容器日志）
-    apt-get install -y --no-install-recommends docker.io && \
     rm -rf /var/lib/apt/lists/*
+# 不安装 docker.io CLI：日志读取通过 httpx 直连 docker.sock 的只读 GET API，
+# 避免容器内获得完整 Docker 客户端（提权面）。socket 仅用于 /logs 只读查询。
 
 WORKDIR /app
 COPY --from=builder /install /usr/local

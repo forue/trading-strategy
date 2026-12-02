@@ -3,7 +3,7 @@ import asyncio
 import httpx
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header, Depends
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.jobstores.redis import RedisJobStore
 from apscheduler.jobstores.base import JobLookupError
@@ -13,6 +13,24 @@ from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MI
 from loguru import logger
 
 from .config import settings
+from shared import install_exception_handlers, verify_internal_token, try_get_current_user, set_jwt_secret
+
+set_jwt_secret(settings.jwt_secret)
+
+# 管理端点统一鉴权（S3 修复）：
+# 双通道 —— 服务间调用用 X-Internal-Token；前端用户用 Bearer JWT（需 ADMIN 角色）。
+# 只认内部令牌会打断前端"手动触发采集"等管理功能（登录页因此被 401 踢回）。
+def _require_internal(
+    x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
+    authorization: str | None = Header(None, alias="Authorization"),
+):
+    if verify_internal_token(x_internal_token, settings.internal_token):
+        return
+    actor = try_get_current_user(authorization)
+    if actor is not None and actor.role == "ADMIN":
+        return
+    raise HTTPException(status_code=401, detail="缺少或无效的管理凭证")
+
 
 # Redis 去重客户端（db=0，与 auth 服务共享 keyspace）
 import redis.asyncio as aioredis
@@ -255,6 +273,24 @@ def _internal_headers() -> dict:
     """服务间调用凭证：策略服务据此认定调用方为内部调度（数据归属管理员）"""
     token = getattr(settings, "internal_token", "") or ""
     return {"X-Internal-Token": token} if token else {}
+
+
+async def _trigger_signal_sync(client: httpx.AsyncClient) -> None:
+    """补录 Redis 中仍存活的信号与日级状态，并重放落库失败的待补录队列。
+
+    策略计算时 PG 写入失败会入队；调度器每次启动补跑一次，确保不静默丢失。
+    lookback_days=7 与缓存 TTL 一致，更早的过期缓存无法恢复。
+    """
+    try:
+        resp = await client.post(
+            f"{settings.strategy_url}/signals/sync?lookback_days=7&all_users=true",
+            headers=_internal_headers(),
+            timeout=180,
+        )
+        payload = resp.json()
+        logger.info(f"信号历史补录: {payload.get('message')} {payload.get('data')}")
+    except Exception as e:
+        logger.error(f"信号历史补录失败: {e}")
 
 
 async def _trigger_outcome_backfill(client: httpx.AsyncClient) -> None:
@@ -522,6 +558,8 @@ _last_watchdog_tick: datetime | None = None
 # APScheduler 的 next_run 计算与任务执行相互独立：executor 卡死时 next_run 仍照常推进，
 # health 看起来完全正常，必须依靠此记录才能发现「任务从未执行」。
 _job_last_success: dict[str, datetime] = {}
+# 任务失败计数（H11）：健康探针据此判定 degraded，避免"全失败仍 healthy"
+_job_failures: dict[str, int] = {}
 
 # 每日任务的计划时间，用于「今日应执行但未执行」检测
 _DAILY_JOB_SCHEDULE = {
@@ -534,8 +572,12 @@ _SERVICE_STARTED_AT = datetime.now()
 
 
 def _job_executed_listener(event):
-    """记录任务成功执行时间，供看门狗停滞检测与健康检查使用"""
+    """记录任务执行/失败，供看门狗停滞检测与健康检查使用"""
     _job_last_success[event.job_id] = datetime.now()
+    # APScheduler 的 EVENT_JOB_ERROR 事件：失败计数 +1
+    if getattr(event, "exception", None) is not None:
+        _job_failures[event.job_id] = _job_failures.get(event.job_id, 0) + 1
+        logger.error(f"[JOB_FAILED] {event.job_id}: {event.exception}")
 
 
 async def _scheduler_watchdog():
@@ -676,8 +718,9 @@ async def _run_startup_jobs():
             logger.info(">>> 启动时执行: 数据采集")
             await job_collect_data()
 
-    # 信号收益回填与采集时点无关：每次启动补跑一次，把已走完持有期的信号结算掉
+    # 与采集时点无关的补跑：先补录缓存/待补录队列，再刷新K线并回填收益
     async with httpx.AsyncClient(timeout=120) as client:
+        await _trigger_signal_sync(client)
         await _trigger_kline_refresh(client)
         await _trigger_outcome_backfill(client)
 
@@ -702,6 +745,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="任务调度中心", version="1.0.0", lifespan=lifespan)
+install_exception_handlers(app)
 
 
 @app.get("/health")
@@ -715,18 +759,28 @@ async def health_check():
             "next_run": str(job.next_run_time) if job.next_run_time else None,
             "last_run": str(_job_last_success[job.id]) if job.id in _job_last_success else None,
         })
-    status = "healthy" if is_running else "degraded"
+    # 真实健康判定（H11）：调度器停了、今日日报任务未执行、或存在失败计数
+    now = datetime.now()
+    pending_daily = [
+        jid for jid in _DAILY_JOB_SCHEDULE
+        if (jid not in _job_last_success or _job_last_success[jid].date() < now.date())
+        and (now.hour, now.minute) >= _DAILY_JOB_SCHEDULE[jid]
+    ]
+    failed_jobs = {jid: n for jid, n in _job_failures.items() if n > 0}
+    status = "healthy" if (is_running and not pending_daily and not failed_jobs) else "degraded"
     return {
         "status": status,
         "scheduler_running": is_running,
         "service": "scheduler",
         "jobs": jobs,
-        "timestamp": datetime.now().isoformat(),
+        "pending_daily_jobs": pending_daily,
+        "failed_jobs": failed_jobs,
+        "timestamp": now.isoformat(),
     }
 
 
 @app.post("/trigger/collect")
-async def trigger_collect():
+async def trigger_collect(_: None = Depends(_require_internal)):
     """手动触发数据采集（后续自动链式触发策略计算）"""
     today = datetime.now().strftime("%Y-%m-%d")
     if await _is_executed(f"signal:calculated:{today}"):
@@ -736,7 +790,7 @@ async def trigger_collect():
 
 
 @app.post("/trigger/strategy")
-async def trigger_strategy(allow_stale: bool = True, force: bool = False):
+async def trigger_strategy(allow_stale: bool = True, force: bool = False, _: None = Depends(_require_internal)):
     """手动触发策略计算
 
     Args:
@@ -783,14 +837,14 @@ async def trigger_strategy(allow_stale: bool = True, force: bool = False):
 
 
 @app.post("/trigger/all")
-async def trigger_all():
+async def trigger_all(_: None = Depends(_require_internal)):
     """手动触发全流程"""
     await job_collect_data()
     return {"code": 200, "message": "全流程已触发"}
 
 
 @app.get("/jobs")
-async def get_jobs():
+async def get_jobs(_: None = Depends(_require_internal)):
     """获取所有定时任务"""
     jobs = []
     for job in scheduler.get_jobs():
@@ -806,7 +860,7 @@ async def get_jobs():
 
 
 @app.get("/logs")
-async def get_logs(service: str = "", lines: int = 100, level: str = ""):
+async def get_logs(service: str = "", lines: int = 100, level: str = "", _: None = Depends(_require_internal)):
     """获取服务日志（通过 Docker Unix socket 读取）"""
     import httpx
     import re
@@ -828,9 +882,14 @@ async def get_logs(service: str = "", lines: int = 100, level: str = ""):
         r'^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s*\|\s*(\w+)\s*\|\s*(.+)$'
     )
 
+    # M25：只读取本机 docker.sock，且容器名必须在白名单内，杜绝任意容器读取
+    allowed_containers = set(SERVICE_CONTAINER_MAP.values())
     transport = httpx.HTTPTransport(uds="/var/run/docker.sock")
 
     def _read_logs(container_name: str, tail: int, level_filter: str) -> list[dict]:
+        if container_name not in allowed_containers:
+            logger.warning(f"[LOGS] 拒绝非白名单容器: {container_name}")
+            return []
         try:
             with httpx.Client(transport=transport, timeout=10.0) as client:
                 resp = client.get("http://localhost/containers/json?all=true")
