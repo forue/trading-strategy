@@ -45,6 +45,8 @@ from .replay_router import router as replay_router
 from .admin_router import create_admin_router
 from .config_router import create_config_router
 from .factors_router import router as factors_router
+from .ops_router import create_ops_router
+from .settings_router import create_settings_router, migrate_legacy_user_settings
 from .backtest_utils import (
     _calc_trade_cost, _safe_num, _resolve_daily_prices,
     _summarize_nav_curve, _empty_backtest_result, _load_sector_history_cache,
@@ -59,8 +61,6 @@ from .trade_calendar import (
 )
 from .defaults import (
     DEFAULT_CONFIGS, DEFAULT_CONFIG_TEMPLATES, _default_configs,
-    USER_SETTINGS_KEYS, SYSTEM_SETTINGS_KEYS, ALLOWED_SETTINGS_KEYS,
-    SETTINGS_DEFAULTS,
 )
 from . import signal_tracker, workshop
 from shared import RabbitMQManager, RedisManager
@@ -134,7 +134,7 @@ async def lifespan(app: FastAPI):
     _migrate_legacy_configs()
     _user_configs(ADMIN_USER_ID)
     # 历史全局个人设置归并到管理员账号，避免旧键与新键两套口径并存
-    _migrate_legacy_user_settings()
+    migrate_legacy_user_settings(redis_mgr)
     # 盘感训练历史记录：stock_sense:records:{username} -> user:{id}:stock_sense:records
     try:
         from .stock_sense import migrate_legacy_records
@@ -185,74 +185,6 @@ def _configs_key(user_id: int) -> str:
 def publish_message(routing_key: str, message: dict):
     """发送消息到RabbitMQ（使用共享连接管理器）"""
     rmq.publish(routing_key, message)
-
-
-@app.get("/health")
-def health_check():
-    checks = {}
-    # InfluxDB
-    try:
-        checks["influxdb"] = influx_query.health_check()
-    except Exception as e:
-        checks["influxdb"] = {"status": "fail", "message": str(e)}
-    # Redis
-    try:
-        redis_mgr._client.ping()
-        checks["redis"] = {"status": "pass"}
-    except Exception as e:
-        checks["redis"] = {"status": "fail", "message": str(e)}
-    # RabbitMQ
-    try:
-        rmq_ok = rmq._connection and rmq._connection.is_open
-        checks["rabbitmq"] = {"status": "pass" if rmq_ok else "fail"}
-    except Exception as e:
-        checks["rabbitmq"] = {"status": "fail", "message": str(e)}
-
-    all_ok = all(c.get("status") == "pass" for c in checks.values())
-    return {
-        "status": "healthy" if all_ok else "degraded",
-        "service": "strategy",
-        "checks": checks,
-        "timestamp": datetime.now().isoformat(),
-    }
-
-
-@app.get("/trade-day/check")
-def check_trade_day(date: str = None):
-    """检查指定日期是否为交易日"""
-    try:
-        target_date = date or datetime.now().strftime("%Y-%m-%d")
-        is_trade = _is_trade_day(target_date)
-        return {
-            "code": 200,
-            "data": {
-                "date": target_date,
-                "is_trade_day": is_trade,
-                "message": f"{target_date} {'是' if is_trade else '不是'}交易日",
-            },
-        }
-    except Exception as e:
-        logger.error(f"交易日检查失败: {e}")
-        raise HTTPException(status_code=500, detail=f"交易日检查失败: {e}")
-
-
-@app.post("/collect")
-async def collect_data():
-    """触发数据采集：从数据采集服务获取最新板块数据并写入InfluxDB"""
-    try:
-        import httpx
-        async with httpx.AsyncClient(timeout=60) as client:
-            resp = await client.post("http://data-collector:8003/collect/sector-flow")
-            if resp.status_code == 200:
-                result = resp.json()
-                logger.info(f"数据采集完成: {result}")
-                return {"code": 200, "message": "数据采集完成", "data": result}
-            else:
-                logger.error(f"数据采集失败: {resp.status_code}")
-                return {"code": 500, "message": "数据采集失败"}
-    except Exception as e:
-        logger.error(f"数据采集异常: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 # 板块日快照缓存 TTL（秒）。按数据日期分键存储，杜绝跨交易日复用。
@@ -1805,102 +1737,6 @@ def get_data_availability():
         return {"code": 200, "data": {"has_data": False, "min_date": "", "max_date": ""}}
 
 
-def _user_settings_key(user_id: int, key: str) -> str:
-    return f"{user_scope(user_id)}:settings:{key}"
-
-
-def _parse_setting(raw):
-    """解析历史遗留的非 JSON 格式（str(True) / str(123)）"""
-    try:
-        return json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        if raw == "True":
-            return True
-        if raw == "False":
-            return False
-        try:
-            return int(raw)
-        except (ValueError, TypeError):
-            return raw
-
-
-def _read_setting(redis_key: str):
-    raw = redis_mgr.get(redis_key)
-    return None if raw is None else _parse_setting(raw)
-
-
-def _migrate_legacy_user_settings():
-    """历史全局个人设置归并到管理员账号（幂等）
-
-    改造前 ws_push_* 存在 settings:* 全局键里，多用户共用一份。这里把它们搬到
-    user:1 下（管理员），并删除旧键，避免"全局设置"与新口径并存造成误读。
-    """
-    for key in USER_SETTINGS_KEYS:
-        legacy_key = f"settings:{key}"
-        legacy_value = redis_mgr.get(legacy_key)
-        if legacy_value is None:
-            continue
-        target_key = _user_settings_key(ADMIN_USER_ID, key)
-        if redis_mgr.get(target_key) is None:
-            redis_mgr.set(target_key, legacy_value)
-            logger.info(f"历史设置迁移到管理员账号: {legacy_key} -> {target_key}")
-        redis_mgr.delete(legacy_key)
-
-
-@app.get("/settings")
-def get_system_settings(authorization: str | None = Header(None, alias="Authorization")):
-    """获取设置：个人偏好取自当前用户，系统级参数全局共享"""
-    user = _require_user(authorization)
-    try:
-        settings_map = dict(SETTINGS_DEFAULTS)
-        for key in SYSTEM_SETTINGS_KEYS:
-            value = _read_setting(f"settings:{key}")
-            if value is not None:
-                settings_map[key] = value
-        for key in USER_SETTINGS_KEYS:
-            value = _read_setting(_user_settings_key(user.user_id, key))
-            if value is not None:
-                settings_map[key] = value
-        return {"code": 200, "data": settings_map}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"获取设置失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.put("/settings")
-def update_system_settings(settings_body: dict, authorization: str | None = Header(None, alias="Authorization")):
-    """更新设置：个人偏好写入当前用户，系统级参数仅管理员可改"""
-    user = _require_user(authorization)
-    invalid_keys = set(settings_body.keys()) - ALLOWED_SETTINGS_KEYS
-    if invalid_keys:
-        raise HTTPException(status_code=400, detail=f"不允许的设置项: {', '.join(invalid_keys)}")
-
-    system_updates = set(settings_body.keys()) & SYSTEM_SETTINGS_KEYS
-    if system_updates and not user.is_admin:
-        raise HTTPException(
-            status_code=403,
-            detail=f"系统级设置仅管理员可修改: {', '.join(sorted(system_updates))}",
-        )
-
-    try:
-        updated = {}
-        for key, value in settings_body.items():
-            redis_key = _user_settings_key(user.user_id, key) if key in USER_SETTINGS_KEYS else f"settings:{key}"
-            redis_mgr.set(redis_key, json.dumps(value, ensure_ascii=False))
-            updated[key] = value
-        logger.info(f"设置已更新: user={user.user_id}, keys={list(updated.keys())}")
-        return {"code": 200, "message": "设置已更新", "data": updated}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"更新设置失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-
-
 # ==================== 策略工坊 ====================
 # 用户自定义策略全部按 JWT 的 userId 归属；公开策略只读，复制才进入自己的账户。
 
@@ -2002,6 +1838,14 @@ app.include_router(create_config_router(
     resolve_actor=_resolve_actor, user_configs=_user_configs,
     configs_lock=_CONFIGS_LOCK, default_templates=DEFAULT_CONFIG_TEMPLATES,
     save_configs=_save_configs_to_redis,
+))
+# 运维端点（health/trade-day/collect），见 app/ops_router.py
+app.include_router(create_ops_router(
+    redis_mgr=redis_mgr, rmq=rmq, influx_query=influx_query,
+))
+# 系统设置与个人偏好，见 app/settings_router.py
+app.include_router(create_settings_router(
+    redis_mgr=redis_mgr, require_user=_require_user,
 ))
 
 if __name__ == "__main__":
