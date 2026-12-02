@@ -83,6 +83,7 @@ pytest tests/
 - **RabbitMQ**: Exchange is `topic` type named `rotation`. Python services share a singleton `RabbitMQManager`.
 - **Account isolation**: personal data lives under `user:{id}:...` Redis keys and `user_id` columns. Account identity comes only from `Authorization: Bearer` (or `X-Internal-Token` for service-to-service = admin scope). Never accept a username/user id from URL or query params.
 - **Internal token**: `INTERNAL_TOKEN` env var must be identical across scheduler / ai-decision / mcp-agent / strategy / signal-notification. Internal calls send `X-Internal-Token`; when set, strategy and signal-notification reject anonymous requests with 401.
+- **Strategy app modularization**: `services/strategy/app/main.py` has a hard cap of 2100 lines. New endpoints belong in standalone `*_router.py` modules with factory-injected dependencies; constants and static helpers belong in domain modules (`defaults.py`, `trade_calendar.py`, `backtest_utils.py`); new algorithms belong in standalone engine modules. Full rule and verification gate: `CLAUDE.md` → `## User Rules` ("后端新增功能禁止堆入 main.py").
 
 ## AI Decision Service
 

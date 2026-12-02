@@ -278,3 +278,9 @@ Design docs in `docs/` (01-overview.md through 13-implementation-guide.md). READ
   - **强制动作**：立即停止局部修补，先列出所有受影响路径（切换页签、切路由、刷新、跨页面、异常/边界），判断是否存在一次性消除整类问题的根本方案；若有，直接实施，不得因为改动跨前后端、文件多、耗时久而退而求其次。
   - **禁止行为**：不得在同一问题上叠加第 3 个补丁；不得用"时间关系/先这样"作为简化理由；不得以"先修眼前这个再说"分多次交付。
   - **收尾要求**：根本方案落地后，删除所有临时补丁（兼容判断、重试、时间戳判定、abort 特判、调试日志等），并对触发条件里列出的每条路径逐一验证，确认旧症状不再出现后才算完成。
+- **后端新增功能禁止堆入 `main.py`，防止单文件持续膨胀**：
+  - 适用范围：`services/*/app/main.py`，重点 `services/strategy/app/main.py`（当前 2009 行，硬上限 2100 行）。
+  - 新增 HTTP 端点必须写在独立 `*_router.py`，通过 `create_xxx_router(...)` 工厂注入依赖，`main.py` 只做 `include_router`；禁止在 `main.py` 新增端点函数体。
+  - 新增常量、静态工具函数优先放入领域模块（`defaults.py`、`trade_calendar.py`、`backtest_utils.py` 等），`main.py` 只保留 re-export；新增算法/引擎必须独立成模块，`main.py` 只保留薄封装调用。
+  - 共享状态（缓存、锁、进度）随所属模块整体搬迁，跨模块依赖走工厂注入；禁止 router 反向 import `main.py`。
+  - 触及 `services/strategy/app/` 的改动，必须跑双门禁（`tests/refactor_baseline.py`、`tests/refactor_stop_loss_baseline.py`）和 `pytest tests/`；拆分时精确抽取原文并做 AST 未定义名字检查，禁止凭记忆重写；提交后按 HEAD 强制重建镜像复验，确认容器创建时间晚于提交时间。
