@@ -190,10 +190,10 @@ Write-Host "  Scheduler:    http://localhost:8006" -ForegroundColor White
 Write-Host ""
 Write-Host "  Admin Panels:" -ForegroundColor White
 Write-Host "  ---------------------------------------" -ForegroundColor DarkGray
-Write-Host "  InfluxDB:     http://localhost:8086  (admin / influx123456)" -ForegroundColor Gray
-Write-Host "  RabbitMQ:     http://localhost:15672 (guest / guest)" -ForegroundColor Gray
-Write-Host "  PostgreSQL:   localhost:5432         (admin / secret)" -ForegroundColor Gray
-Write-Host "  Redis:        localhost:6380         (password: redis123)" -ForegroundColor Gray
+Write-Host "  InfluxDB:     http://localhost:8086  (凭据见 .env，勿用默认值)" -ForegroundColor Gray
+Write-Host "  RabbitMQ:     http://localhost:15672 (凭据见 .env)" -ForegroundColor Gray
+Write-Host "  PostgreSQL:   localhost:5432         (凭据见 .env)" -ForegroundColor Gray
+Write-Host "  Redis:        localhost:6380         (凭据见 .env)" -ForegroundColor Gray
 Write-Host ""
 
 Write-Host "  Service Status:" -ForegroundColor White

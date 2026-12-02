@@ -23,7 +23,7 @@ services:
       - -c
       - work_mem=8MB
     ports:
-      - "127.0.0.1:${DB_PORT:-5432}:5432"
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init.sql
@@ -141,7 +141,7 @@ services:
       - "127.0.0.1:${AUTH_PORT:-8001}:8001"
     environment:
       TZ: Asia/Shanghai
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:${DB_PORT:-5432}/${DB_NAME:-rotation_db}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-rotation_db}
       SPRING_DATASOURCE_USERNAME: ${DB_USER:-admin}
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
       SPRING_DATA_REDIS_HOST: redis
@@ -243,7 +243,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD}
       DATA_COLLECTOR_URL: http://backend-data-collector:8003
       AUTH_SERVICE_URL: http://backend-auth:8001
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 必须在 .env 中配置}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须在 .env 中配置}
     depends_on:
       influxdb:
         condition: service_healthy
@@ -280,6 +281,11 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${DB_NAME:-rotation_db}
+      POSTGRES_USER: ${DB_USER:-admin}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: ${RABBITMQ_USER:-guest}
@@ -289,9 +295,12 @@ services:
       DINGTALK_SECRET: ${DINGTALK_SECRET:-}
       WECOM_ENABLED: ${WECOM_ENABLED:-false}
       WECOM_WEBHOOK_URL: ${WECOM_WEBHOOK_URL:-}
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 必须在 .env 中配置}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须在 .env 中配置}
     depends_on:
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
@@ -320,7 +329,7 @@ services:
       - "127.0.0.1:${FUND_PORT:-8005}:8005"
     environment:
       TZ: Asia/Shanghai
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:${DB_PORT:-5432}/${DB_NAME:-rotation_db}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-rotation_db}
       SPRING_DATASOURCE_USERNAME: ${DB_USER:-admin}
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
       SPRING_DATA_REDIS_HOST: redis
@@ -383,6 +392,8 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 必须在 .env 中配置}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须在 .env 中配置}
     depends_on:
       backend-data-collector:
         condition: service_healthy
@@ -430,7 +441,8 @@ services:
       AI_MAX_TOKENS: ${AI_MAX_TOKENS:-2000}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 必须在 .env 中配置}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须在 .env 中配置}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD}
@@ -500,6 +512,8 @@ services:
       STRATEGY_URL: http://backend-strategy:8002
       DATA_COLLECTOR_URL: http://backend-data-collector:8003
       SIGNAL_URL: http://backend-signal:8004
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 必须在 .env 中配置}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须在 .env 中配置}
     depends_on:
       redis:
         condition: service_healthy

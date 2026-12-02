@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS strategy_configs (
 -- 交易信号表：按账号隔离，同一账号同一天同板块同方向只留一条
 CREATE TABLE IF NOT EXISTS trade_signals (
     id BIGSERIAL PRIMARY KEY,
-    user_id BIGINT NOT NULL DEFAULT 1,  -- 归属账号，历史数据归管理员
+    user_id BIGINT NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,  -- 归属账号，历史数据归管理员
     signal_date DATE NOT NULL,
     strategy_type VARCHAR(20) NOT NULL,
     sector_code VARCHAR(20) NOT NULL,
@@ -65,11 +65,28 @@ CREATE TABLE IF NOT EXISTS trade_signals (
         UNIQUE(user_id, signal_date, strategy_type, sector_code, direction)
 );
 
+-- 日级信号状态：空仓(EMPTY)/持仓不变(HOLD)日没有板块级信号行，
+-- 必须单独持久化，否则 Redis 缓存过期后日历无法还原历史标记
+CREATE TABLE IF NOT EXISTS signal_daily_status (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    signal_date DATE NOT NULL,
+    strategy_type VARCHAR(20) NOT NULL,
+    position_status VARCHAR(10) NOT NULL,  -- EMPTY / HOLD
+    market_regime VARCHAR(20),
+    empty_reason TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_signal_daily_status UNIQUE(user_id, signal_date, strategy_type)
+);
+CREATE INDEX IF NOT EXISTS idx_signal_daily_status_query
+    ON signal_daily_status (user_id, strategy_type, signal_date);
+
 -- 信号收益评估表：信号后 N 个交易日的真实收益，用于复盘统计准确率/胜率
 -- 由 strategy 服务在行情到位后回填，见 services/strategy/app/signal_tracker.py
 CREATE TABLE IF NOT EXISTS signal_outcomes (
     id BIGSERIAL PRIMARY KEY,
-    user_id BIGINT NOT NULL DEFAULT 1,  -- 归属账号，历史数据归管理员
+    user_id BIGINT NOT NULL DEFAULT 1 REFERENCES users(id) ON DELETE CASCADE,  -- 归属账号
     signal_date DATE NOT NULL,
     strategy_type VARCHAR(20) NOT NULL,
     sector_code VARCHAR(20) NOT NULL,
@@ -147,8 +164,12 @@ CREATE TABLE IF NOT EXISTS bank_transfers (
     direction VARCHAR(10) NOT NULL,
     amount DECIMAL(15,4) NOT NULL,
     remark VARCHAR(100),
+    idempotency_key VARCHAR(64),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- 幂等约束（H5）：同一幂等键在库内唯一，重复提交由数据库兜底拒绝
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_transfers_idem ON bank_transfers(user_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 
 -- 策略工坊：用户自定义策略、版本与运行记录
 CREATE TABLE IF NOT EXISTS user_strategies (
@@ -263,3 +284,24 @@ CREATE INDEX IF NOT EXISTS idx_user_strategies_public ON user_strategies(is_publ
 CREATE INDEX IF NOT EXISTS idx_user_strategy_runs_user ON user_strategy_runs(user_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_workshop_algorithms_user ON user_workshop_algorithms(user_id);
 CREATE INDEX IF NOT EXISTS idx_strategy_likes_strategy ON user_strategy_likes(strategy_id);
+
+-- 迁移（M14）：为已存在的表补外键与幂等唯一约束（CREATE TABLE IF NOT EXISTS 对旧表无效）。
+-- 先清理可能存在的孤儿行，避免加约束失败；ON DELETE CASCADE 保证删号后不留脏数据。
+DELETE FROM trade_signals WHERE user_id NOT IN (SELECT id FROM users);
+DELETE FROM signal_daily_status WHERE user_id NOT IN (SELECT id FROM users);
+DELETE FROM signal_outcomes WHERE user_id NOT IN (SELECT id FROM users);
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_trade_signals_user') THEN
+        ALTER TABLE trade_signals ADD CONSTRAINT fk_trade_signals_user
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_signal_daily_status_user') THEN
+        ALTER TABLE signal_daily_status ADD CONSTRAINT fk_signal_daily_status_user
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_signal_outcomes_user') THEN
+        ALTER TABLE signal_outcomes ADD CONSTRAINT fk_signal_outcomes_user
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+    END IF;
+END $$;
