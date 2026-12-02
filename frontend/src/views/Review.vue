@@ -18,8 +18,7 @@
             value-format="YYYY-MM-DD"
             start-placeholder="开始日期"
             end-placeholder="结束日期"
-            class="ctrl-daterange"
-          />
+            class="ctrl-daterange" :editable="false" />
           <el-button type="primary" size="small" :loading="loading" @click="loadPerformance">查询</el-button>
           <el-button size="small" :loading="backfilling" @click="runBackfill">回填收益</el-button>
         </div>

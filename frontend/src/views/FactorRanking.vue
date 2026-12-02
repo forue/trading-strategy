@@ -15,8 +15,7 @@
             size="small"
             value-format="YYYY-MM-DD"
             placeholder="选择日期（默认最新）"
-            class="rank-date-picker"
-          />
+            class="rank-date-picker" :editable="false" />
           <el-button type="primary" size="small" @click="fetchRanking" :loading="loading">
             查询排名
           </el-button>

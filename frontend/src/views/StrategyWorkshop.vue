@@ -291,8 +291,8 @@
           <el-radio-button value="live">实际环境（当日信号）</el-radio-button>
         </el-radio-group>
         <template v-if="runForm.mode === 'simulation'">
-          <el-date-picker v-model="runForm.start_date" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" />
-          <el-date-picker v-model="runForm.end_date" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" />
+          <el-date-picker v-model="runForm.start_date" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" :editable="false" />
+          <el-date-picker v-model="runForm.end_date" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" :editable="false" />
           <el-input-number v-model="runForm.initial_capital" :min="10000" :step="100000" controls-position="right" />
         </template>
         <el-button type="primary" :loading="applying" @click="doApply">开始运行</el-button>

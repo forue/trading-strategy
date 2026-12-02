@@ -90,7 +90,15 @@
             </div>
             <VChart class="magnifier-chart" :option="magnifierOption" autoresize />
           </div>
-          <VChart ref="chartRef" class="kline-chart" :option="chartOption" autoresize @datazoom="onDataZoom" />
+          <!-- lazyUpdate：自动播放连续推进时合并 ECharts 重绘，避免每根都同步重排 DOM -->
+          <VChart
+            ref="chartRef"
+            class="kline-chart"
+            :option="chartOption"
+            :update-options="{ notMerge: false, lazyUpdate: true }"
+            autoresize
+            @datazoom="onDataZoom"
+          />
         </div>
         <div class="chart-toolbar">
           <div class="indicator-toggles">
@@ -523,6 +531,8 @@ const busy = ref(false)
 /** 自动播放的单步请求单独计数：不占用 busy，连续推进时按钮不会出现/消失 loading 图标 */
 const stepping = ref(false)
 let stepTask: Promise<boolean> | null = null
+/** 最近一步的实际耗时（含渲染），供自动播放自适应间隔 */
+const stepElapsed = ref(0)
 /** 任意会话请求进行中，用于手动操作与自动播放之间互斥 */
 const inFlight = computed(() => busy.value || stepping.value)
 const sid = ref('')
@@ -1286,10 +1296,14 @@ async function autoLoop() {
     stopAuto()
     return
   }
+  // 串行推进天然不会堆积请求，按目标周期补差即可。
+  // 之前用 stepElapsed*2 拉长间隔：经 Cloudflare 隧道单步约 740ms 时会被拖到 1.5s/步，
+  // "快"档实际变成慢放。慢网络上让周期贴近 speed，整体节奏才符合用户选择。
+  const effDelay = Math.max(0, speed.value - Math.min(stepElapsed.value, speed.value))
   autoTimer = setTimeout(() => {
     autoTimer = null
     void autoLoop()
-  }, speed.value)
+  }, effDelay)
 }
 
 async function onManualStep() {
@@ -1396,8 +1410,11 @@ async function doStep(silent = false): Promise<boolean> {
   const flag = silent ? stepping : busy
   flag.value = true
   let ok = false
+  const t0 = performance.now()
   try {
-    const res = await stockSenseApi.step(sid.value, unit.value, view.value)
+    // 传推进前的可见序号作为幂等键：重试时后端发现已推进过，直接回当前状态不重复推进
+    const expectedCursor = state.value?.progress?.current ?? 1
+    const res = await stockSenseApi.step(sid.value, unit.value, view.value, expectedCursor)
     state.value = res.session
     chart.value = res.chart
     ok = true
@@ -1411,6 +1428,7 @@ async function doStep(silent = false): Promise<boolean> {
     // 错误提示由请求拦截器统一给出
   } finally {
     flag.value = false
+    stepElapsed.value = performance.now() - t0
   }
   return ok
 }
@@ -1545,13 +1563,9 @@ function bindChartPans() {
   bindChartPan(document.querySelector('.replay-chart'), () => true)
 }
 
-// 松手兜底：zrender 可能捕获指针导致容器收不到 pointerup
-if (!(document as any).__sensePanEndBound) {
-  ;(document as any).__sensePanEndBound = true
-  const endPan = () => { panBase = null }
-  document.addEventListener('pointerup', endPan, true)
-  document.addEventListener('pointercancel', endPan, true)
-}
+// 松手兜底：zrender 可能捕获指针导致容器收不到 pointerup。
+// M26：改为组件生命周期管理，onUnmounted 时成对移除，避免卸载后残留监听。
+const endPan = () => { panBase = null }
 
 /**
  * 规则7.5.4：保证当前K线可见，但**不重设用户缩放后的窗口宽度**。
@@ -1802,6 +1816,8 @@ const onWindowMouseUp = () => { if (dragging.value) endDrag() }
 onMounted(async () => {
   window.addEventListener('mouseup', onWindowMouseUp)
   window.addEventListener('keydown', onKeyDown)
+  document.addEventListener('pointerup', endPan, true)
+  document.addEventListener('pointercancel', endPan, true)
   bindChartPans()
   userZoomBars.value = readZoomBars()
   await loadStats()
@@ -1829,6 +1845,8 @@ onUnmounted(() => {
   if (zoomTimer) clearTimeout(zoomTimer)
   window.removeEventListener('mouseup', onWindowMouseUp)
   window.removeEventListener('keydown', onKeyDown)
+  document.removeEventListener('pointerup', endPan, true)
+  document.removeEventListener('pointercancel', endPan, true)
 })
 </script>
 

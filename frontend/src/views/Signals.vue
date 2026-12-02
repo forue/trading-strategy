@@ -19,7 +19,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="日期范围">
-          <el-date-picker v-model="dateRange" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" />
+          <el-date-picker v-model="dateRange" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" :editable="false" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="fetchSignals">查询</el-button>

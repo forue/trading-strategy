@@ -74,10 +74,10 @@
           </el-select>
         </el-form-item>
         <el-form-item label="起始日期">
-          <el-date-picker v-model="backtestForm.startDate" type="date" value-format="YYYY-MM-DD" placeholder="起始日期" />
+          <el-date-picker v-model="backtestForm.startDate" type="date" value-format="YYYY-MM-DD" placeholder="起始日期" :editable="false" />
         </el-form-item>
         <el-form-item label="结束日期">
-          <el-date-picker v-model="backtestForm.endDate" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" />
+          <el-date-picker v-model="backtestForm.endDate" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" :editable="false" />
         </el-form-item>
         <el-form-item label="初始资金(万)">
           <el-input-number v-model="backtestForm.initialCapital" :min="10" :max="10000" />

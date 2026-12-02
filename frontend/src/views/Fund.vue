@@ -51,7 +51,7 @@
         <div class="page-card">
           <div class="card-header">
             <span class="card-title">每日盈亏日历</span>
-            <el-date-picker v-model="calendarMonth" type="month" placeholder="选择月份" size="small" value-format="YYYY-MM" @change="loadDailyPnl" />
+            <el-date-picker v-model="calendarMonth" type="month" placeholder="选择月份" size="small" value-format="YYYY-MM" @change="loadDailyPnl" :editable="false" />
           </div>
           <v-chart :option="pnlCalendarOption" class="fill-chart calendar-chart" autoresize />
         </div>
@@ -194,7 +194,7 @@
       <el-form :model="transferForm" label-width="70px">
         <el-form-item label="日期">
           <el-date-picker v-model="transferForm.date" type="date" placeholder="选择日期" value-format="YYYY-MM-DD"
-            style="width: 100%" />
+            style="width: 100%" :editable="false" />
         </el-form-item>
         <el-form-item label="方向">
           <el-radio-group v-model="transferForm.direction">

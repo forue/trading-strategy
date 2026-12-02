@@ -61,7 +61,7 @@
     <div class="page-card">
       <div class="card-header calendar-header">
         <span class="card-title">策略信号日历</span>
-        <el-date-picker v-model="calendarMonth" type="month" placeholder="选择月份" size="small" value-format="YYYY-MM" class="calendar-picker" />
+        <el-date-picker v-model="calendarMonth" type="month" placeholder="选择月份" size="small" value-format="YYYY-MM" class="calendar-picker" :editable="false" />
       </div>
       <v-chart :option="calendarOption" class="calendar-chart" autoresize @click="handleCalendarClick" />
     </div>
@@ -77,13 +77,13 @@
       <div class="signal-dialog-body">
         <!-- 空仓/清仓状态必须显式标注，避免"无信号"被误解为"没计算" -->
         <el-alert
-          v-if="selectedDateIsEmpty || selectedDateSignals.length === 0"
+          v-if="selectedDateIsEmpty"
           type="info"
           :closable="false"
           show-icon
           style="margin-bottom: 12px"
           title="该交易日空仓"
-          :description="selectedDateIsEmpty ? selectedDateEmptyReason : '当日未生成任何持仓信号（可能为市场转弱触发空仓，或信号已重新计算）。'"
+          :description="selectedDateEmptyReason || '当日未生成任何持仓信号（可能为市场转弱触发空仓，或信号已重新计算）。'"
         />
         <el-alert
           v-else-if="selectedDateIsClear"
@@ -92,7 +92,27 @@
           show-icon
           style="margin-bottom: 12px"
           title="已清仓"
-          :description="`当日信号为清仓卖出，持仓已全部离场（${selectedDateClearReason}）`"
+          :description="selectedDateSignals.length === 0
+            ? '前一交易日有持仓，当日无新信号，持仓已离场'
+            : `当日信号为清仓卖出，持仓已全部离场（${selectedDateClearReason}）`"
+        />
+        <el-alert
+          v-else-if="selectedDateIsBuild"
+          type="success"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 12px"
+          title="已建仓"
+          :description="`前一交易日空仓，当日新增持仓（${selectedDateSignals[0]?.reason || ''}）`"
+        />
+        <el-alert
+          v-else-if="selectedDateIsStable"
+          type="success"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 12px"
+          title="持仓稳定"
+          description="与上一交易日的板块、方向与仓位完全一致，未发生调仓"
         />
 
         <!-- 手机端：五列表格在 390px 下必然被挤压，改为两行信息块 -->
@@ -154,7 +174,7 @@
           <div v-for="(a, idx) in selectedAnalysis" :key="idx" class="analysis-card">
             <div class="analysis-header">
               <span class="analysis-sector">{{ a.sector_name }} ({{ a.direction === 'BUY' ? '买入' : '卖出' }})</span>
-              <span class="analysis-conf">信心度 {{ (a.confidence * 100).toFixed(0) }}%</span>
+              <span class="analysis-conf">信心度 {{ safePct(a.confidence) }}%</span>
             </div>
             <div class="analysis-text">{{ a.interpretation }}</div>
             <div v-if="a.risk_factors?.length" class="analysis-risks">
@@ -171,7 +191,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+
+// L11：边界值兜底，避免 undefined/NaN 直接显示 NaN%
+function safePct(value: unknown, digits = 0): string {
+  const n = Number(value)
+  return Number.isFinite(n) ? (n * 100).toFixed(digits) : '--'
+}
+function safeNum(value: unknown, digits = 2): string {
+  const n = Number(value)
+  return Number.isFinite(n) ? n.toFixed(digits) : '0.00'
+}
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
 import { HeatmapChart, ScatterChart } from 'echarts/charts'
@@ -345,20 +376,28 @@ function buildHeatmapData(sectors: string[]): any[] {
 
 const heatmapLoading = ref(false)
 async function loadHeatmapData() {
+  const seq = ++dashboardRequestSeq
   heatmapLoading.value = true
   try {
     // 一次请求拿回区间聚合结果：原来按交易日逐日串行拉取，20 日要发 15 个请求
     const data = await settingsApi.getReplayHeatmap(parseInt(heatmapPeriod.value))
+    if (seq !== dashboardRequestSeq || dashboardDisposed) return
     const sectors = data?.sectors || []
     heatmapRawData.value = sectors
     sectorNames.value = sectors.map(s => s.sector_name)
-  } catch { heatmapRawData.value = []; sectorNames.value = [] }
-  finally { heatmapLoading.value = false }
+  } catch {
+    if (seq !== dashboardRequestSeq || dashboardDisposed) return
+    heatmapRawData.value = []; sectorNames.value = []
+    ElMessage.warning('热力图数据加载失败')
+  }
+  finally { if (seq === dashboardRequestSeq) heatmapLoading.value = false }
 }
 
 watch(heatmapPeriod, () => loadHeatmapData())
 
 const calendarRealData = ref<any[]>([])
+// 上个月数据仅用于月初判定"前一个交易日"，不参与本月渲染
+const calendarPrevMonthData = ref<any[]>([])
 
 // 空仓标记：后端 /signals/calendar 对"已计算但空仓"的日期输出
 // direction=EMPTY / is_empty_position=true 的标记记录
@@ -366,18 +405,146 @@ function isEmptyPositionSignal(sig: any): boolean {
   return sig?.is_empty_position === true || sig?.direction === 'EMPTY'
 }
 
-const calendarOption = computed(() => {
-  const dateSignalsMap: Record<string, any[]> = {}
-  const emptyDateMap: Record<string, string> = {}
-  for (const sig of calendarRealData.value) {
+// 持仓不变标记：后端 /signals/calendar 对"已计算、无新信号但维持持仓"的日期输出
+// direction=HELD / is_held_position=true，用于判定"稳"
+function isHeldPositionSignal(sig: any): boolean {
+  return sig?.is_held_position === true || sig?.direction === 'HELD'
+}
+
+// 清仓信号：卖出且理由含"清仓"（如"市场不景气，空仓清仓"）
+function isClearSignal(sig: any): boolean {
+  return sig?.direction === 'SELL' && String(sig?.reason || '').includes('清仓')
+}
+
+type CalendarDayStatus = 'empty' | 'clear' | 'build' | 'rebalance' | 'stable'
+
+const CALENDAR_STATUS_LABEL: Record<CalendarDayStatus, string> = {
+  empty: '空仓', clear: '清仓', build: '建仓', rebalance: '调仓', stable: '持仓稳定',
+}
+
+/** HTML 转义：tooltip 插值必须过此函数，防止后端文本携带 HTML/脚本（H8） */
+function esc(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+const CALENDAR_STATUS_BADGE: Record<CalendarDayStatus, string> = {
+  empty: '空', clear: '清', build: '建', rebalance: '调', stable: '稳',
+}
+
+/** 按日期索引所有信号（含上月），供状态判定查询前一个交易日 */
+const calendarRecordsByDate = computed<Record<string, any[]>>(() => {
+  const map: Record<string, any[]> = {}
+  for (const sig of [...calendarRealData.value, ...calendarPrevMonthData.value]) {
     const d = sig.signal_date || sig.created_at?.substring(0, 10)
     if (!d) continue
-    if (isEmptyPositionSignal(sig)) {
-      emptyDateMap[d] = String(sig.reason || '当日空仓，无持仓信号')
-      continue
+    if (!map[d]) map[d] = []
+    map[d].push(sig)
+  }
+  return map
+})
+
+/**
+ * 取 date 的上一个有信号的交易日：跳过周末/节假日，也跳过没有任何信号或状态记录的交易日。
+ *
+ * 日历中间的空白格表示"未计算/数据缺失"，不是空仓。若把它当作空仓参与对比，
+ * 会把"有仓 → 清仓"误判成"空 → 建"，还会让流转链在两个有信号日之间断掉，
+ * 出现连续两个"建"。因此必须向前找到最近一个真正有记录的交易日。
+ */
+function previousRecordedDay(date: string, allRecords: Record<string, any[]>): string {
+  let d = dayjs(date).subtract(1, 'day')
+  for (let i = 0; i < 30; i++) {
+    const ds = d.format('YYYY-MM-DD')
+    if (isTradeDay(ds) && (allRecords[ds]?.length ?? 0) > 0) return ds
+    d = d.subtract(1, 'day')
+  }
+  return ''
+}
+
+/**
+ * 当日执行信号后的有效持仓指纹：板块 + 仓位（顺序无关）。
+ * - 有 BUY/SELL 信号：持仓为买入的板块与仓位（SELL 表示卖出/清仓，执行后不再持有）
+ * - HELD 标记（无新信号但维持持仓）：继承上一个交易日的有效持仓
+ * - EMPTY 标记或无记录：空仓，返回空串
+ */
+function effectivePosition(date: string, allRecords: Record<string, any[]>, depth = 0): string {
+  if (depth > 15) return ''
+  const records = allRecords[date] || []
+  const trades = records.filter(sig =>
+    !isEmptyPositionSignal(sig) && !isHeldPositionSignal(sig) && sig.direction !== 'HELD'
+  )
+  if (trades.length > 0) {
+    return trades
+      .filter(sig => sig.direction === 'BUY')
+      .map(sig => `${sig.sector_code}|${Number(sig.position_ratio || 0).toFixed(4)}`)
+      .sort()
+      .join(';')
+  }
+  if (records.some(isHeldPositionSignal)) {
+    return effectivePosition(previousRecordedDay(date, allRecords), allRecords, depth + 1)
+  }
+  return ''
+}
+
+/**
+ * 五状态判定：与"最近一个有记录的交易日"比较执行信号后的有效持仓。
+ *
+ * 关键：日历中的空白格是"未计算/数据缺失"，不是空仓，必须跳过（previousRecordedDay），
+ * 否则流转链断裂，会出现"有仓→清仓"被判成"空→空"，以及连续两个"建"。
+ *
+ * 判定顺序：
+ * 1. 当天生成清仓卖出信号 → 清（无论是否还有买入，清仓是明确的离场动作）
+ * 2. 两天均空仓 → 空
+ * 3. 前一天空仓、今天有持仓 → 建
+ * 4. 前一天有持仓、今天空仓 → 清
+ * 5. 持仓（板块+仓位）一致 → 稳
+ * 6. 其余 → 调
+ */
+function classifyCalendarDay(date: string, allRecords: Record<string, any[]>): CalendarDayStatus {
+  const prevDate = previousRecordedDay(date, allRecords)
+  const prevPos = effectivePosition(prevDate, allRecords)
+  const todayPos = effectivePosition(date, allRecords)
+  const todaySignals = (allRecords[date] || []).filter(sig =>
+    !isEmptyPositionSignal(sig) && !isHeldPositionSignal(sig) && sig.direction !== 'HELD'
+  )
+
+  // 清仓信号优先：全为 SELL 且理由含"清仓"时，effectivePosition 因无 BUY 会返回空，
+  // 若放到"两天均空仓"之后判断就会被误判成"空"。
+  if (todaySignals.length > 0 && todaySignals.every(isClearSignal)) return 'clear'
+  if (!prevPos && !todayPos) return 'empty'
+  if (!prevPos) return 'build'
+  if (!todayPos) return 'clear'
+  return prevPos === todayPos ? 'stable' : 'rebalance'
+}
+
+const calendarOption = computed(() => {
+  const allRecords = calendarRecordsByDate.value
+  const dateSignalsMap: Record<string, any[]> = {}
+  const emptyDateMap: Record<string, string> = {}
+  for (const [date, records] of Object.entries(allRecords)) {
+    for (const sig of records) {
+      // EMPTY / HELD 都是状态标记，不是真实交易信号，不进入明细列表
+      if (isHeldPositionSignal(sig) || sig.direction === 'HELD') continue
+      if (isEmptyPositionSignal(sig)) {
+        if (date.startsWith(calendarMonth.value)) {
+          emptyDateMap[date] = String(sig.reason || '当日空仓，无持仓信号')
+        }
+        continue
+      }
+      if (!dateSignalsMap[date]) dateSignalsMap[date] = []
+      dateSignalsMap[date].push(sig)
     }
-    if (!dateSignalsMap[d]) dateSignalsMap[d] = []
-    dateSignalsMap[d].push(sig)
+  }
+  const monthPrefix = calendarMonth.value
+  const statusByDate: Record<string, CalendarDayStatus> = {}
+  for (const date of Object.keys(allRecords)) {
+    if (!date.startsWith(monthPrefix)) continue
+    if (!isTradeDay(date)) continue
+    statusByDate[date] = classifyCalendarDay(date, allRecords)
   }
   const calData = Object.entries(dateSignalsMap).map(([date, signals]) => [date, signals.length])
   // 固定 6 周（42 格）网格，周日为一周起点：消除不同月份 5/6 周导致的行数抖动
@@ -385,14 +552,21 @@ const calendarOption = computed(() => {
   const rangeStart = firstOfMonth.subtract(firstOfMonth.day(), 'day')
   const rangeEnd = rangeStart.add(41, 'day')
   const calRange: [string, string] = [rangeStart.format('YYYY-MM-DD'), rangeEnd.format('YYYY-MM-DD')]
-  const monthPrefix = calendarMonth.value
   const filledData: any[] = []
+  const emptyDates: string[] = []
+  const clearDates: string[] = []
+  const buildDates: string[] = []
+  const stableDates: string[] = []
   const outsideDates: string[] = []
   const closedDates: string[] = []
   for (let i = 0; i < 42; i++) {
     const d = rangeStart.add(i, 'day').format('YYYY-MM-DD')
     if (!d.startsWith(monthPrefix)) { outsideDates.push(d); continue }
-    if (emptyDateMap[d]) continue // 空仓日由下方独立蓝色系列渲染
+    const status = statusByDate[d]
+    if (status === 'empty') { emptyDates.push(d); continue }
+    if (status === 'clear') { clearDates.push(d); continue }
+    if (status === 'build') { buildDates.push(d); continue }
+    if (status === 'stable') { stableDates.push(d); continue }
     const existing = calData.find(item => item[0] === d)
     if (existing) filledData.push(existing)
     // 真实交易日历判定：休市日单独渲染，避免与「交易日无信号」混成一片灰格
@@ -400,16 +574,19 @@ const calendarOption = computed(() => {
     // 未来交易日也要有格子，否则月中会出现一块空白（如 30 号）
     else filledData.push([d, 0])
   }
+  const cellRich: Record<string, string> = {
+    休: 'rest', 空: 'empty', 清: 'clear', 建: 'build', 调: 'rebalance', 稳: 'stable',
+  }
   const cellLabel = (badge?: string) => (p: any) => {
     const date = Array.isArray(p.data) ? p.data[0] : p.data?.value?.[0]
     const day = date ? String(Number(String(date).slice(-2))) : ''
     if (!badge) return day
-    const rich = badge === '休' ? 'rest' : badge === '空' ? 'empty' : 'rebalance'
-    return `${day}\n{${rich}|${badge}}`
+    return `${day}\n{${cellRich[badge] || 'rebalance'}|${badge}}`
   }
   const signalLabel = (p: any) => {
     const date = Array.isArray(p.data) ? p.data[0] : p.data?.value?.[0]
-    return dateSignalsMap[date] ? cellLabel('调')(p) : cellLabel()(p)
+    const status = statusByDate[date]
+    return status ? cellLabel(CALENDAR_STATUS_BADGE[status])(p) : cellLabel()(p)
   }
   const isDark = themeStore.mode === 'dark'
   const mobile = bp.isMobile.value
@@ -421,13 +598,19 @@ const calendarOption = computed(() => {
   const calEmptyColor = palette.neutral
   const calClosedColor = palette.closed
   const calOutsideColor = palette.outside
+  // 五种业务状态：空=蓝、调=绿（visualMap）、清=橙红、建=紫、稳=青
   const calEmptyPositionColor = isDark ? '#2b4a7d' : '#a0cfff'
+  const calClearColor = isDark ? '#7a3324' : '#f4a99a'
+  const calBuildColor = isDark ? '#4c3d7a' : '#c4b5fd'
+  const calStableColor = isDark ? '#164e63' : '#a5f3fc'
   const labelBase = calendarLabelBase(isDark, mobile, {
     rest: { color: palette.closedSub },
     empty: { color: isDark ? '#dbeafe' : '#1d4ed8' },
     rebalance: { color: isDark ? '#bbf7d0' : '#166534' },
+    clear: { color: isDark ? '#fee2e2' : '#9a3412' },
+    build: { color: isDark ? '#ede9fe' : '#5b21b6' },
+    stable: { color: isDark ? '#cffafe' : '#155e75' },
   })
-  const emptyDates = Object.keys(emptyDateMap)
   return {
     tooltip: {
       confine: true,
@@ -437,20 +620,25 @@ const calendarOption = computed(() => {
       textStyle: { fontSize: bp.isMobile.value ? 11 : 12 },
       extraCssText: 'max-width:240px;white-space:normal;line-height:1.5;',
       formatter: (p: any) => {
-        const date = p.data[0]
-        if (!String(date).startsWith(monthPrefix)) return `${date}<br/>非本月`
+        const date = esc(p.data[0])
+        if (!String(p.data[0]).startsWith(monthPrefix)) return `${date}<br/>非本月`
         const count = p.data[1]
-        if (closedDates.includes(date)) return `${date}<br/>休市`
-        if (emptyDateMap[date]) {
-          return `${date}: 空仓<br/>${emptyDateMap[date]}`
+        if (closedDates.includes(p.data[0])) return `${date}<br/>休市`
+        const status = statusByDate[p.data[0]]
+        if (status === 'empty') {
+          return `${date}: 空仓<br/>${esc(emptyDateMap[p.data[0]] || '当日未生成持仓信号')}`
         }
-        if (count > 0 && dateSignalsMap[date]) {
-          const signals = dateSignalsMap[date]
+        if (status) {
+          // 前一天有信号、今天空仓也算"清"：此时无当日信号可列，说明是自然空仓
+          if (!dateSignalsMap[p.data[0]]) {
+            return `${date}: 清仓<br/>前一交易日有持仓，当日无新信号（持仓已离场）`
+          }
+          const signals = dateSignalsMap[p.data[0]]
           const details = signals.slice(0, 5).map((s: any) =>
-            `<br/>${s.sector_name} - ${s.direction === 'BUY' ? '买入' : '卖出'}`
+            `<br/>${esc(s.sector_name)} - ${isClearSignal(s) ? '清仓' : s.direction === 'BUY' ? '买入' : '卖出'}`
           ).join('')
           const more = signals.length > 5 ? `<br/>...还有${signals.length - 5}个信号` : ''
-          return `${date}: 调仓 · ${count}个信号${details}${more}`
+          return `${date}: ${CALENDAR_STATUS_LABEL[status]} · ${count}个信号${details}${more}`
         }
         return `${date}: ${count}个信号`
       },
@@ -501,6 +689,33 @@ const calendarOption = computed(() => {
         label: { ...labelBase, color: isDark ? '#dbeafe' : '#1d4ed8', formatter: cellLabel('空') },
       },
       {
+        // 清仓日：全部持仓卖出离场，橙红色区别于普通调仓
+        type: 'heatmap',
+        coordinateSystem: 'calendar',
+        data: clearDates.map(d => [d, 0]),
+        itemStyle: { ...cellStyle, color: calClearColor },
+        emphasis: { itemStyle: emphasisStyle },
+        label: { ...labelBase, color: isDark ? '#fee2e2' : '#9a3412', formatter: cellLabel('清') },
+      },
+      {
+        // 建仓日：前一天空仓、当天有信号，紫色
+        type: 'heatmap',
+        coordinateSystem: 'calendar',
+        data: buildDates.map(d => [d, 0]),
+        itemStyle: { ...cellStyle, color: calBuildColor },
+        emphasis: { itemStyle: emphasisStyle },
+        label: { ...labelBase, color: isDark ? '#ede9fe' : '#5b21b6', formatter: cellLabel('建') },
+      },
+      {
+        // 持仓稳定：与上一交易日信号（板块/方向/仓位）完全一致，青色
+        type: 'heatmap',
+        coordinateSystem: 'calendar',
+        data: stableDates.map(d => [d, 0]),
+        itemStyle: { ...cellStyle, color: calStableColor },
+        emphasis: { itemStyle: emphasisStyle },
+        label: { ...labelBase, color: isDark ? '#cffafe' : '#155e75', formatter: cellLabel('稳') },
+      },
+      {
         // 休市日：真实交易日历判定，非交易日标「休」
         type: 'heatmap',
         coordinateSystem: 'calendar',
@@ -529,18 +744,14 @@ const selectedDateEmptyReason = ref('')
 const selectedAnalysis = ref<any[]>([])
 const analysisLoading = ref(false)
 
-// 清仓信号：卖出且理由含"清仓"（如"市场不景气，空仓清仓"）
-function isClearSignal(sig: any): boolean {
-  return sig?.direction === 'SELL' && String(sig?.reason || '').includes('清仓')
-}
-
-// 当日是否为空仓日（后端标记记录，symbol: direction=EMPTY / is_empty_position=true）
-const selectedDateIsEmpty = computed(() => selectedDateEmptyReason.value !== '')
-
-// 当日信号是否全部为清仓
-const selectedDateIsClear = computed(
-  () => selectedDateSignals.value.length > 0 && selectedDateSignals.value.every(isClearSignal)
+// 日历 badge 与详情弹窗共用同一套状态判定，避免两处口径不一致
+const selectedDateStatus = computed<CalendarDayStatus>(() =>
+  selectedDate.value ? classifyCalendarDay(selectedDate.value, calendarRecordsByDate.value) : 'empty'
 )
+const selectedDateIsEmpty = computed(() => selectedDateStatus.value === 'empty')
+const selectedDateIsClear = computed(() => selectedDateStatus.value === 'clear')
+const selectedDateIsBuild = computed(() => selectedDateStatus.value === 'build')
+const selectedDateIsStable = computed(() => selectedDateStatus.value === 'stable')
 const selectedDateClearReason = computed(() => {
   const first = selectedDateSignals.value.find(isClearSignal)
   return String(first?.reason || '').replace(/^[^:]*:\s*/, '')
@@ -561,12 +772,14 @@ async function handleCalendarClick(params: any) {
       const d = sig.signal_date || sig.created_at?.substring(0, 10)
       return d === date
     })
-    // 空仓标记单独提取，避免作为一条"信号"出现在明细表中
+    // 空仓 / 持仓不变标记单独提取，避免作为一条"信号"出现在明细表中
     const emptyMarker = dayRecords.find(isEmptyPositionSignal)
     selectedDateEmptyReason.value = emptyMarker
       ? String(emptyMarker.reason || '当日空仓，无持仓信号')
       : ''
-    selectedDateSignals.value = dayRecords.filter((sig: any) => !isEmptyPositionSignal(sig))
+    selectedDateSignals.value = dayRecords.filter((sig: any) =>
+      !isEmptyPositionSignal(sig) && !isHeldPositionSignal(sig) && sig.direction !== 'HELD'
+    )
     // 获取AI分析
     analysisLoading.value = true
     selectedAnalysis.value = []
@@ -581,30 +794,57 @@ async function handleCalendarClick(params: any) {
   }
 }
 
+// M27：页面级请求序号，所有异步加载共用；切页/切策略后旧响应一律丢弃
+let dashboardRequestSeq = 0
+let dashboardDisposed = false
+
 onMounted(async () => {
+  const seq = ++dashboardRequestSeq
   try {
     const summary = await fundApi.getAccountSummary()
-    stats.value[0].value = `¥${(summary.total_assets / 10000).toFixed(2)}万`
-    stats.value[1].value = `¥${(summary.today_pnl || 0).toFixed(0)}`
-    stats.value[2].value = `${((summary.cumulative_return || 0) * 100).toFixed(2)}%`
+    if (seq !== dashboardRequestSeq || dashboardDisposed) return
+    stats.value[0].value = `¥${safeNum((Number(summary.total_assets) || 0) / 10000)}万`
+    stats.value[1].value = `¥${safeNum(summary.today_pnl, 0)}`
+    stats.value[2].value = `${safePct(summary.cumulative_return, 2)}%`
   } catch { /* empty */ }
   try {
-    todaySignals.value = await signalApi.getTodaySignals(currentStrategy.value)
-    stats.value[3].value = String(todaySignals.value.length)
+    const signals = await signalApi.getTodaySignals(currentStrategy.value)
+    if (seq !== dashboardRequestSeq || dashboardDisposed) return
+    todaySignals.value = signals
+    stats.value[3].value = String(signals.length)
   } catch { /* empty */ }
   loadHeatmapData()
   loadCalendarData()
 })
 
+onUnmounted(() => { dashboardDisposed = true })
+
+// 切换策略/月份时，先发出的请求可能后返回并覆盖新视图的数据，
+// 用序号保证只有最后一次请求的结果能写入。
+let calendarRequestSeq = 0
+
 async function loadCalendarData() {
   ensureTradeDates()
+  const seq = ++calendarRequestSeq
+  const month = calendarMonth.value
+  // 月初的状态要对比上一交易日，其上个月的数据必须一并取回；
+  // 上个月数据不参与本月渲染，只用于 classifyCalendarDay 的前日对比。
+  const prevMonth = dayjs(month + '-01').subtract(1, 'month').format('YYYY-MM')
   try {
-    const data = await signalApi.getSignalCalendar({
-      strategyType: currentStrategy.value,
-      month: calendarMonth.value,
-    })
-    if (data?.length > 0) calendarRealData.value = data
-  } catch { /* ignore */ }
+    const [data, prevData] = await Promise.all([
+      signalApi.getSignalCalendar({ strategyType: currentStrategy.value, month }),
+      signalApi.getSignalCalendar({ strategyType: currentStrategy.value, month: prevMonth }),
+    ])
+    if (seq !== calendarRequestSeq) return
+    // 空数组表示当前策略/月份没有信号，必须清空旧数据：
+    // 否则上一次加载的空仓标记会永久停留在日历上，无法区分是否已刷新。
+    calendarRealData.value = Array.isArray(data) ? data : []
+    calendarPrevMonthData.value = Array.isArray(prevData) ? prevData : []
+  } catch {
+    if (seq !== calendarRequestSeq) return
+    calendarRealData.value = []
+    calendarPrevMonthData.value = []
+  }
 }
 
 watch(currentStrategy, async () => {

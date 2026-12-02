@@ -73,6 +73,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useThemeStore } from '@/stores/theme'
+import { schedulerApi } from '@/api/scheduler'
 
 const themeStore = useThemeStore()
 const isDark = computed(() => themeStore.mode === 'dark')
@@ -133,7 +134,8 @@ const filteredLogs = computed(() => logs.value)
 async function checkHealth(url: string, name: string): Promise<HealthCheck> {
   try {
     const start = Date.now()
-    const resp = await fetch(url, { signal: AbortSignal.timeout(5000) })
+    // 手机端经公网/隧道访问延迟较高，5s 超时会误报"连接失败"
+    const resp = await fetch(url, { signal: AbortSignal.timeout(15000) })
     const elapsed = Date.now() - start
     if (resp.ok) {
       return { name, status: 'healthy', detail: `HTTP ${resp.status}, 响应 ${elapsed}ms` }
@@ -159,15 +161,11 @@ async function refreshHealthChecks() {
 async function fetchLogs() {
   logsLoading.value = true
   try {
-    const params = new URLSearchParams({ lines: '100' })
-    if (logService.value) params.set('service', logService.value)
-    if (logLevel.value) params.set('level', logLevel.value)
-    const url = `/api/scheduler/logs?${params}`
-    const resp = await fetch(url, { signal: AbortSignal.timeout(10000) })
-    if (resp.ok) {
-      const data = await resp.json()
-      logs.value = data.data || []
-    }
+    const params: Record<string, string | number> = { lines: 100 }
+    if (logService.value) params.service = logService.value
+    if (logLevel.value) params.level = logLevel.value
+    const data: any = await schedulerApi.getLogs(params)
+    logs.value = data?.data || data || []
   } catch {
     // 忽略错误
   } finally {

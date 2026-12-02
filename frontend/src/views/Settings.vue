@@ -596,18 +596,28 @@ async function saveUserSettings() {
 }
 
 // 保存系统级设置（数据源/缓存/调度，仅管理员，全局一份）
+// M28：串行化保存，快速切换多个配置项时只提交最后一次（合并写），避免后写覆盖前写。
+let savingSettings = false
+let pendingSave = false
 async function saveSystemSettings() {
   if (!isAdmin.value) return
+  if (savingSettings) { pendingSave = true; return }
+  savingSettings = true
   try {
-    await settingsApi.updateSystemSettings({
-      data_source: dataSource.value,
-      cache_ttl_days: cacheTtlDays.value,
-      scheduler_enabled: schedulerEnabled.value,
-      scheduler_times: { ...schedulerTimes },
-    })
+    do {
+      pendingSave = false
+      await settingsApi.updateSystemSettings({
+        data_source: dataSource.value,
+        cache_ttl_days: cacheTtlDays.value,
+        scheduler_enabled: schedulerEnabled.value,
+        scheduler_times: { ...schedulerTimes },
+      })
+    } while (pendingSave)
     ElMessage.success('系统设置已保存')
   } catch (e: any) {
     ElMessage.error('保存设置失败: ' + (e?.message || '未知错误'))
+  } finally {
+    savingSettings = false
   }
 }
 

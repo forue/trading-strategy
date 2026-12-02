@@ -21,8 +21,7 @@
               end-placeholder="结束日期"
               :disabled-date="disableDate"
               class="control-date-range"
-              @change="onDateRangeChange"
-            />
+              @change="onDateRangeChange" :editable="false" />
             <el-select v-model="selectedSector" placeholder="全部板块" clearable filterable style="width: 160px" @change="onSectorFilterChange">
               <el-option v-for="s in sectorList" :key="s.sector_code" :label="s.sector_name" :value="s.sector_code" />
             </el-select>
@@ -39,8 +38,7 @@
               placeholder="选择日期"
               :disabled-date="disableDate"
               @change="onDateChange"
-              style="width: 150px"
-            />
+              style="width: 150px" :editable="false" />
             <el-button @click="stepForward" :disabled="currentDateIndex >= availableDates.length - 1 || loading" size="default">
               后一日 <el-icon><ArrowRight /></el-icon>
             </el-button>
@@ -73,8 +71,7 @@
               start-placeholder="开始日期"
               end-placeholder="结束日期"
               class="control-date-range"
-              @change="loadSectorHistory"
-            />
+              @change="loadSectorHistory" :editable="false" />
             <el-button type="primary" @click="loadSectorHistory" :loading="sectorLoading" size="default">加载历史</el-button>
           </div>
         </el-tab-pane>
@@ -87,8 +84,7 @@
               value-format="YYYY-MM-DD"
               start-placeholder="开始日期"
               end-placeholder="结束日期"
-              class="control-date-range"
-            />
+              class="control-date-range" :editable="false" />
             <el-select v-model="overlayStrategyType" placeholder="选择策略" class="control-select-small">
               <el-option label="激进轮动" value="AGGRESSIVE" />
               <el-option label="稳健轮动" value="MODERATE" />
@@ -853,8 +849,11 @@ const sectorHistoryRows = computed(() =>
 )
 
 const sectorStats = computed(() => {
-  if (!sectorHistory.value.length) return { totalReturn: '-', maxRise: '-', maxFall: '-', avgChange: '-' }
-  const changes = sectorHistory.value.map(s => s.index_change_pct)
+  // L11：过滤缺失/非有限值，避免 NaN% 直接显示
+  const changes = sectorHistory.value
+    .map(s => Number(s.index_change_pct))
+    .filter(n => Number.isFinite(n))
+  if (!changes.length) return { totalReturn: '-', maxRise: '-', maxFall: '-', avgChange: '-' }
   const total = changes.reduce((a, b) => a + b, 0)
   return {
     totalReturn: (total >= 0 ? '+' : '') + total.toFixed(2) + '%',
@@ -1076,10 +1075,14 @@ async function loadStrategyOverlay() {
   }
 }
 
+// L1/L2：页面级轮询取消标志，卸载/主动取消时置位，避免挂载后仍写 store
+let pageDisposed = false
+
 // 轮询叠加回测结果并填回页面 + 更新悬浮卡
 async function waitOverlayAndApply() {
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 600 && !pageDisposed && !abortOptimize.value; i++) {
     await new Promise(r => setTimeout(r, 1000))
+    if (pageDisposed || abortOptimize.value) return
     const r: any = await settingsApi.getOverlayResult().catch(() => null)
     if (!r) continue
     if (r.status === 'running') continue
@@ -1146,8 +1149,9 @@ async function runAutoOptimization() {
 // 正常启动与刷新后续接共用这一份逻辑。
 async function waitOptimizeAndApply() {
   try {
-    while (!abortOptimize.value) {
+    while (!abortOptimize.value && !pageDisposed) {
       await new Promise(resolve => setTimeout(resolve, 2000))
+      if (pageDisposed || abortOptimize.value) break
       let p: any
       try {
         p = await settingsApi.getOptimizeProgress()
@@ -1384,8 +1388,12 @@ function showCrosshair(clientX: number, clientY: number) {
     ? candleData
     : [candleData, candleData, candleData, candleData]
   const pct = s?.index_change_pct || 0
-  const color = pct >= 0 ? '#ef232a' : '#14b143'
-  tip.innerHTML = `<span class="kh-date">${(s?.date || '').slice(5)}</span> 开 ${Math.round(open)} 高 ${Math.round(high)} 低 ${Math.round(low)} 收 ${Math.round(close)} <span style="color:${color}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span> 主力 ${((s?.main_net_inflow || 0) / 1e8).toFixed(2)}亿`
+  // 数字与日期都先归一化再插值，避免后端脏字符串进入 innerHTML（H8）
+  const safeDate = String(s?.date || '').replace(/[^\d-]/g, '').slice(5)
+  const n = (v: unknown) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0)
+  const p = Number.isFinite(Number(pct)) ? Number(pct) : 0
+  const inflow = Number.isFinite(Number(s?.main_net_inflow)) ? Number(s.main_net_inflow) : 0
+  tip.innerHTML = `<span class="kh-date">${safeDate}</span> 开 ${n(open)} 高 ${n(high)} 低 ${n(low)} 收 ${n(close)} <span style="color:${p >= 0 ? '#ef232a' : '#14b143'}">${p >= 0 ? '+' : ''}${p.toFixed(2)}%</span> 主力 ${(inflow / 1e8).toFixed(2)}亿`
   tip.style.display = 'inline-block'
 }
 
@@ -1463,12 +1471,7 @@ function bindKlineGestures() {
     echartsInst()?.dispatchAction({ type: 'dataZoom', start, end })
   }, true)
 
-  // 松手/取消：zrender 可能捕获指针导致 host 收不到，document 捕获阶段兜底
-  if (!(document as any).__klineGestureEndBound) {
-    ;(document as any).__klineGestureEndBound = true
-    document.addEventListener('pointerup', onGestureEnd, true)
-    document.addEventListener('pointercancel', onGestureEnd, true)
-  }
+  // 松手/取消的 document 兜底监听在 onMounted 注册、onUnmounted 移除（M26）
 }
 
 function onGestureEnd() {
@@ -1518,10 +1521,17 @@ watch(() => sectorHistory.value.length, async (n) => {
   await nextTick()
   bindKlineGestures()
 })
-onMounted(async () => { await nextTick(); bindKlineGestures() })
+onMounted(async () => {
+  await nextTick()
+  bindKlineGestures()
+  document.addEventListener('pointerup', onGestureEnd, true)
+  document.addEventListener('pointercancel', onGestureEnd, true)
+})
 onUpdated(() => bindKlineGestures())
 onUnmounted(() => {
   if (crossTimer) clearTimeout(crossTimer)
+  document.removeEventListener('pointerup', onGestureEnd, true)
+  document.removeEventListener('pointercancel', onGestureEnd, true)
 })
 
 // ============ 板块K线图 + 资金流（按板块）- 双面板布局 ============
@@ -2106,6 +2116,8 @@ watch(
 )
 
 onUnmounted(() => {
+  pageDisposed = true
+  abortOptimize.value = true
   stopAutoPlay()
   if (overlayZoomTimer) clearTimeout(overlayZoomTimer)
 })
