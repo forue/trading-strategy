@@ -3,9 +3,9 @@ server:
 
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/rotation_db
-    username: admin
-    password: secret
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/rotation_db}
+    username: ${DB_USER:admin}
+    password: ${DB_PASSWORD:}
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
@@ -16,12 +16,12 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
   data:
     redis:
-      host: localhost
-      port: 6379
-      password: redis123
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
 
 jwt:
-  secret: my-jwt-secret-key-for-rotation-app-2026
+  secret: ${JWT_SECRET:}
   expiration: 86400000
 
 # 服务间凭证：删号时用它调用策略 / AI 服务清理该账号的个人数据
