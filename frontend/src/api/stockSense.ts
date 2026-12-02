@@ -261,9 +261,20 @@ export const stockSenseApi = {
     return request.get(`/strategy/stock-sense/${sid}/chart`, { params: { view } })
   },
 
-  /** 推进下一根K线 */
-  step(sid: string, unit: StepUnit, view: ChartView): Promise<StepResult> {
-    return request.post(`/strategy/stock-sense/${sid}/step`, null, { params: { unit, view } })
+  /** 推进下一根K线。expectedCursor 为幂等键：网络抖动重试时服务端不会重复推进 */
+  step(
+    sid: string, unit: StepUnit, view: ChartView, expectedCursor?: number,
+  ): Promise<StepResult> {
+    const params: Record<string, string | number> = { unit, view }
+    if (expectedCursor !== undefined) {
+      params.expected_cursor = expectedCursor
+      // 带幂等键的 POST 可安全重试；请求拦截器据此放行网络重试
+      return request.post(`/strategy/stock-sense/${sid}/step`, null, {
+        params,
+        headers: { 'X-Idempotent-Retry': '1' },
+      })
+    }
+    return request.post(`/strategy/stock-sense/${sid}/step`, null, { params })
   },
 
   /** 按仓位比例买入 / 卖出（ratio=1 为满仓买入或清仓卖出） */

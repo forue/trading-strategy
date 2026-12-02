@@ -7,6 +7,19 @@ const request = axios.create({
   timeout: 300000,  // 5分钟超时用于自动寻优
 })
 
+// 手机端经公网/Cloudflare 隧道访问时，瞬时网络抖动会导致请求在到达服务端前失败
+// （error.response 为空）。对幂等的 GET 做有限重试，避免把抖动误报成"服务未响应"。
+const NETWORK_RETRIES = 2
+const RETRY_BASE_MS = 600
+const isRetryableGet = (config: any) => {
+  if (config?.headers?.['X-No-Retry']) return false
+  const method = (config?.method || 'get').toLowerCase()
+  // GET 天然幂等；带幂等键的 POST（如盘感训练 step）也可安全重试
+  return method === 'get' || (method === 'post' && !!config?.headers?.['X-Idempotent-Retry'])
+}
+
+// 在响应拦截器中重试：需拿到 request 实例本身，故把重试逻辑放在拦截器内（下方 error 分支）
+
 // 请求拦截器 - 自动携带Token
 request.interceptors.request.use(
   (config) => {
@@ -35,9 +48,30 @@ request.interceptors.response.use(
     }
     return Promise.reject(new Error(message))
   },
-  (error) => {
-    const silent = error.config?.headers?.['X-Silent']
-    if (error.response?.status === 401 || error.response?.status === 403) {
+  async (error) => {
+    const config: any = error.config
+    const silent = config?.headers?.['X-Silent']
+
+    // 用户主动取消（AbortController）不提示、不重试
+    if (error.code === 'ERR_CANCELED' || error.name === 'CanceledError') {
+      return Promise.reject(error)
+    }
+
+    // 瞬时网络失败（无 HTTP 响应）：GET 幂等请求有限重试
+    if (!error.response && isRetryableGet(config)) {
+      config.__retryCount = config.__retryCount || 0
+      if (config.__retryCount < NETWORK_RETRIES) {
+        config.__retryCount += 1
+        await new Promise((r) => setTimeout(r, RETRY_BASE_MS * config.__retryCount))
+        return request(config)
+      }
+    }
+
+    // 只有认证服务自身的 401/403（登录态失效）才清 token 并跳登录页。
+    // 其它服务的 401 属于权限不足或端点鉴权方式不匹配，清 token 会把用户误踢出去。
+    const url = error.config?.url || ''
+    const isAuthEndpoint = url.startsWith('/auth/') || url.startsWith('/admin/')
+    if ((error.response?.status === 401 || error.response?.status === 403) && isAuthEndpoint) {
       localStorage.removeItem('token')
       router.push('/login')
       ElMessage.error('登录已过期，请重新登录')

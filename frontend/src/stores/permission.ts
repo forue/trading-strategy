@@ -5,9 +5,11 @@ import { accessApi } from '@/api/admin'
 /**
  * 当前账号的页面权限（来源：GET /auth/permissions/me）。
  *
- * 后端不可用时走降级：除 /admin/* 外全部放行，避免认证服务抖动把用户锁在登录页；
- * 后台管理页始终要求 isAdmin，降级期间不会误开。
+ * 安全原则：fail-closed。权限服务不可用时只放行 PUBLIC_PATHS 白名单，
+ * 其余一律拒绝（H1/M4 修复）。同时后台自动重试，恢复后解除降级。
  */
+const PUBLIC_PATHS = ['/', '/login']
+
 export const usePermissionStore = defineStore('permission', () => {
   const role = ref<string>('')
   const isAdmin = ref(false)
@@ -16,6 +18,7 @@ export const usePermissionStore = defineStore('permission', () => {
   const degraded = ref(false)
 
   let pending: Promise<void> | null = null
+  let retryTimer: ReturnType<typeof setInterval> | null = null
 
   async function fetchMine(): Promise<void> {
     if (pending) return pending
@@ -26,11 +29,13 @@ export const usePermissionStore = defineStore('permission', () => {
         isAdmin.value = res.isAdmin
         allowedPaths.value = res.allowedPaths || []
         degraded.value = false
+        stopRetry()
       } catch {
         role.value = 'USER'
         isAdmin.value = false
         allowedPaths.value = []
         degraded.value = true
+        startRetry()
       } finally {
         loaded.value = true
         pending = null
@@ -39,8 +44,26 @@ export const usePermissionStore = defineStore('permission', () => {
     return pending
   }
 
+  function startRetry() {
+    if (retryTimer) return
+    retryTimer = setInterval(() => {
+      if (!degraded.value) {
+        stopRetry()
+        return
+      }
+      void fetchMine()
+    }, 15000)
+  }
+
+  function stopRetry() {
+    if (retryTimer) {
+      clearInterval(retryTimer)
+      retryTimer = null
+    }
+  }
+
   function can(path: string): boolean {
-    if (degraded.value) return !path.startsWith('/admin')
+    if (degraded.value) return PUBLIC_PATHS.includes(path)
     return allowedPaths.value.includes(path)
   }
 
@@ -63,6 +86,7 @@ export const usePermissionStore = defineStore('permission', () => {
     loaded.value = false
     degraded.value = false
     pending = null
+    stopRetry()
   }
 
   return { role, isAdmin, allowedPaths, loaded, degraded, fetchMine, can, firstAllowed, refresh, reset }

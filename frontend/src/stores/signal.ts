@@ -44,8 +44,8 @@ export const useSignalStore = defineStore('signal', () => {
   }
 
   function handleIncomingSignals(signals: TradeSignal[]) {
-    // 将批量信号插入列表
-    currentSignals.value = [...signals.reverse(), ...currentSignals.value]
+    // 不修改入参：reverse() 是原地操作，会颠倒通知展示顺序（M7）
+    currentSignals.value = [[...signals].reverse(), ...currentSignals.value].flat()
     // 去抖合并：500ms 内的多批推送合并为一条通知
     pendingNotifySignals.push(...signals)
     if (notifyDebounce) clearTimeout(notifyDebounce)
@@ -56,24 +56,42 @@ export const useSignalStore = defineStore('signal', () => {
     }, 500)
   }
 
+  // H9/H10：token 不进 URL（会进访问日志），连接后首帧发送认证；
+  // 显式状态机避免 CONNECTING 期间重复建连，generation 防止登出后旧连接重连。
+  let wsGeneration = 0
+  let reconnectDelay = 5000  // 指数退避：隧道断连时避免频繁重连加剧失败
+
   function connectWebSocket() {
-    if (wsConnection.value && wsConnection.value.readyState === WebSocket.OPEN) return
+    const ws = wsConnection.value
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
 
     const token = localStorage.getItem('token')
     if (!token) return
 
-    const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/signals?token=${token}`
-    const ws = new WebSocket(wsUrl)
+    const generation = ++wsGeneration
+    const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/signals`
+    const socket = new WebSocket(wsUrl)
 
-    ws.onopen = () => {
-      isConnected.value = true
-      console.log('WebSocket connected')
+    socket.onopen = () => {
+      // 首帧认证：token 走消息体而非 URL
+      socket.send(JSON.stringify({ type: 'auth', token }))
     }
 
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data)
+        if (msg.type === 'authenticated') {
+          isConnected.value = true
+          reconnectDelay = 5000  // 连接成功后重置退避
+          console.log('WebSocket connected')
+          return
+        }
+        // 服务端心跳：回 pong 保持 Cloudflare/手机网络下的长连接活跃
+        if (msg.type === 'ping') {
+          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'pong' }))
+          return
+        }
         if (msg.type === 'pong' || msg.type === 'subscribed' || msg.type === 'unsubscribed') return
         // 批量格式: { type: "signals", signals: [...], strategy_type: "..." }
         if (msg.type === 'signals' && Array.isArray(msg.signals)) {
@@ -85,26 +103,33 @@ export const useSignalStore = defineStore('signal', () => {
       } catch { /* ignore non-JSON messages */ }
     }
 
-    ws.onclose = () => {
+    socket.onclose = () => {
       isConnected.value = false
-      wsConnection.value = null
-      reconnectTimer = setTimeout(() => connectWebSocket(), 5000)
+      if (wsConnection.value === socket) wsConnection.value = null
+      // 只有当前 generation 才重连：登出后旧连接关闭不会触发重连
+      if (generation === wsGeneration && localStorage.getItem('token')) {
+        reconnectTimer = setTimeout(() => connectWebSocket(), reconnectDelay)
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000)
+      }
     }
 
-    ws.onerror = () => {
-      ws.close()
-    }
+    socket.onerror = () => socket.close()
 
-    wsConnection.value = ws
+    wsConnection.value = socket
   }
 
   function disconnectWebSocket() {
+    wsGeneration++  // 使在途连接的 onclose 不再重连
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
     if (notifyDebounce) { clearTimeout(notifyDebounce); notifyDebounce = null }
+    // 断连后清空待通知队列，避免重连后弹出过期信号（M7）
+    pendingNotifySignals = []
     if (wsConnection.value) {
-      wsConnection.value.close()
+      const socket = wsConnection.value
       wsConnection.value = null
+      socket.close()
     }
+    isConnected.value = false
   }
 
   function clearSignals() {

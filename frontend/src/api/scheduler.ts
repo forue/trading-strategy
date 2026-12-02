@@ -24,5 +24,10 @@ export const schedulerApi = {
   // 检查调度服务健康状态
   healthCheck(): Promise<any> {
     return request.get('/scheduler/health')
+  },
+
+  // 读取服务日志（需管理凭证，走 axios 自动携带 token）
+  getLogs(params: { lines?: number; service?: string; level?: string }): Promise<any> {
+    return request.get('/scheduler/logs', { params })
   }
 }

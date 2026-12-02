@@ -115,6 +115,9 @@ export const useReplayTaskStore = defineStore('replayTask', () => {
     data?: any
   }) {
     if (!task.value) return
+    // H7：页面轮询与常驻小卡可能同时 finish；已完成后不再覆盖指标，
+    // 避免小卡只带部分字段（null）冲掉页面已写入的完整结果。
+    if (task.value.status === 'done') return
     task.value.status = 'done'
     task.value.finishedAt = Date.now()
     task.value.totalReturn = result.totalReturn ?? null
