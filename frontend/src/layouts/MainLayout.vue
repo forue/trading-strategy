@@ -41,11 +41,16 @@
           <p class="context-sub">全局策略视图 · 所有页面按所选策略刷新</p>
         </div>
         <div class="context-actions">
-          <el-tooltip content="全局策略：切换后各页面按所选策略刷新" placement="bottom">
-            <el-select v-model="strategyStore.currentStrategy" size="small" class="context-strategy-select">
-              <el-option v-for="o in STRATEGY_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-            </el-select>
-          </el-tooltip>
+          <!-- 不用 el-tooltip 包裹 select：浮层会遮挡下拉列表。副标题已说明用途，
+               这里用原生 title 提供悬停提示，不产生额外浮层 -->
+          <el-select
+            v-model="strategyStore.currentStrategy"
+            size="small"
+            class="context-strategy-select"
+            title="全局策略：切换后各页面按所选策略刷新"
+          >
+            <el-option v-for="o in STRATEGY_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+          </el-select>
 
           <button
             class="context-icon"
