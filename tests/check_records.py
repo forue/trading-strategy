@@ -1,7 +1,9 @@
 import sys, os
+from pathlib import Path
 from datetime import datetime
 from collections import defaultdict
-sys.path.insert(0, '/app')
+# L12：不再硬编码容器内路径，兼容宿主机与容器运行
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'services' / 'strategy'))
 from app.main import _run_backtest_core
 from app.influx_query import InfluxDBQuery
 from app.models import StrategyType, StrategyParams

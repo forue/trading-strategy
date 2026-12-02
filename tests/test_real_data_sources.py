@@ -37,13 +37,11 @@ def test_live_data_collector_availability_and_format(monkeypatch):
     client = TestClient(strategy_main.app)
     try:
         resp = client.post("/collect")
-    except Exception:
-        pytest.skip("Data collector service not accessible in this environment")
-        return
+    except Exception as e:
+        # M5：已显式开启真实数据源验证，失败必须暴露，不能 skip 造成 CI 假绿
+        pytest.fail(f"Data collector 不可访问: {e}")
     if resp.status_code != 200:
-        # 采集服务可能暂不可用，允许跳过
-        pytest.skip("Data collector not available or returned error")
-        return
+        pytest.fail(f"Data collector 返回 {resp.status_code}: {resp.text[:200]}")
     payload = resp.json()
     assert payload.get("code") == 200
     data = payload.get("data")
@@ -72,11 +70,9 @@ def test_influxdb_live_availability_and_format():
     try:
         data = iq.query_daily_sectors(start_date, end_date)
     except Exception as e:
-        pytest.skip(f"InfluxDB live query failed: {e}")
-        return
+        pytest.fail(f"InfluxDB 实时查询失败: {e}")
     if not data:
-        pytest.skip("No live InfluxDB sector data for the date range")
-        return
+        pytest.fail("InfluxDB 在最近两日无板块数据（若非交易日请调整测试区间）")
     assert isinstance(data, dict)
     for day, sectors in data.items():
         assert isinstance(sectors, list)
