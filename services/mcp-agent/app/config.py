@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     data_collector_url: str = "http://backend-data-collector:8003"
     signal_url: str = "http://backend-signal:8004"
 
+    # 认证：与 auth 服务共用 JWT 密钥；内部令牌用于服务间调用
+    jwt_secret: str = ""
+    internal_token: str = ""
+
     # Service
     service_port: int = 8008
     log_level: str = "INFO"
