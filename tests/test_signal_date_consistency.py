@@ -94,6 +94,8 @@ def _market_rows(up_count: int, down_count: int) -> list:
 def client_factory(monkeypatch):
     """返回可定制数据源的测试客户端工厂"""
     created = {}
+    # 测试进程可能从根目录 .env 读到 INTERNAL_TOKEN，未带凭证的请求会被 401 拒绝
+    monkeypatch.setattr(strategy_main.settings, "internal_token", "")
 
     def _build(daily_data: dict, initial_redis: dict = None):
         fake_redis = FakeRedis(initial_redis)
@@ -133,7 +135,7 @@ def test_signal_date_equals_data_date(client_factory):
 
 def test_reject_when_target_date_has_no_data(client_factory):
     """数据未就绪且不允许回退时：不生成信号、不落缓存、不推送、不动持仓"""
-    redis = FakeRedis({"positions:AGGRESSIVE": json.dumps({"THS881155": 0.5})})
+    redis = FakeRedis({"user:1:positions:AGGRESSIVE": json.dumps({"THS881155": 0.5})})
     client = client_factory["build"]({TRADE_DAY: _market_rows(up_count=50, down_count=38)})
     client_factory["redis"].store.update(redis.store)
 
@@ -143,11 +145,11 @@ def test_reject_when_target_date_has_no_data(client_factory):
     assert payload["data_ready"] is False
     assert payload["data"] == []
     # 不得写入信号缓存
-    assert f"signals:AGGRESSIVE:{EMPTY_DAY}" not in client_factory["redis"].store
+    assert f"user:1:signals:AGGRESSIVE:{EMPTY_DAY}" not in client_factory["redis"].store
     # 不得触发信号推送
     assert client_factory["published"] == []
     # 不得改动持仓
-    assert client_factory["redis"].store["positions:AGGRESSIVE"] == json.dumps({"THS881155": 0.5})
+    assert client_factory["redis"].store["user:1:positions:AGGRESSIVE"] == json.dumps({"THS881155": 0.5})
 
 
 def test_manual_trigger_on_weekend_falls_back(client_factory):
@@ -170,7 +172,7 @@ def test_fallback_does_not_recompute_existing_signals(client_factory):
     existing = [{"sector_code": "THS881155", "sector_name": "银行", "direction": "BUY"}]
     client = client_factory["build"](
         {TRADE_DAY: _market_rows(up_count=50, down_count=38)},
-        initial_redis={"signals:AGGRESSIVE:" + TRADE_DAY: json.dumps(existing)},
+        initial_redis={"user:1:signals:AGGRESSIVE:" + TRADE_DAY: json.dumps(existing)},
     )
 
     resp = client.post(
@@ -199,7 +201,7 @@ def test_empty_signals_keep_existing_positions(client_factory):
     # 全市场普跌：10 涨 78 跌，宽度 11% —— 复现 9/10 行情
     client = client_factory["build"](
         {TRADE_DAY: _market_rows(up_count=8, down_count=78)},
-        initial_redis={"positions:MODERATE": original_positions},
+        initial_redis={"user:1:positions:MODERATE": original_positions},
     )
 
     resp = client.post(f"/calculate?strategy_type=MODERATE&signal_date={TRADE_DAY}")
@@ -209,7 +211,7 @@ def test_empty_signals_keep_existing_positions(client_factory):
     buy_signals = [s for s in payload["data"] if s.get("direction") == "BUY"]
     assert buy_signals == [], "普跌市场不应产生买入信号"
     # 关键断言：持仓未被空信号清空
-    assert client_factory["redis"].store["positions:MODERATE"] == original_positions
+    assert client_factory["redis"].store["user:1:positions:MODERATE"] == original_positions
 
 
 def test_breadth_filter_is_the_deciding_factor(client_factory, monkeypatch):
@@ -217,8 +219,11 @@ def test_breadth_filter_is_the_deciding_factor(client_factory, monkeypatch):
 
     证明"普跌不建仓"确实由宽度过滤导致，而非评分不足等其它原因。
     """
-    config = strategy_main.DEFAULT_CONFIGS[StrategyType.MODERATE]
-    monkeypatch.setattr(config.params, "market_breadth_floor", 0.0)
+    # 实际计算走 _user_configs()（从 DEFAULT_CONFIG_TEMPLATES 深拷贝），
+    # 改 DEFAULT_CONFIGS 不会影响运行期参数，必须替换用户配置来源。
+    configs = strategy_main._default_configs()
+    configs[StrategyType.MODERATE].params.market_breadth_floor = 0.0
+    monkeypatch.setattr(strategy_main, "_user_configs", lambda user_id: configs)
 
     client = client_factory["build"]({TRADE_DAY: _market_rows(up_count=8, down_count=78)})
 
