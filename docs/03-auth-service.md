@@ -405,17 +405,17 @@ server:
 
 spring:
   datasource:
-    url: jdbc:postgresql://postgres:5432/rotation_db
-    username: admin
-    password: secret
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
   jpa:
     hibernate:
       ddl-auto: update        # 自动建表（生产改为validate）
   data:
     redis:
-      host: redis
-      port: 6379
-      password: redis123
+      host: ${SPRING_DATA_REDIS_HOST}
+      port: ${SPRING_DATA_REDIS_PORT}
+      password: ${SPRING_DATA_REDIS_PASSWORD}
 
 jwt:
   secret: ${JWT_SECRET}       # 从环境变量读取

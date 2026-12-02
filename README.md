@@ -129,7 +129,7 @@ docker compose up -d --build backend-auth backend-data-collector backend-strateg
 Start-Sleep -Seconds 20
 
 # 6. 启动调度中心和 AI 服务
-docker compose up -d --build backend-scheduler backend-ai-decision backend-mcp-agent
+docker compose up -d --build backend-scheduler backend-ai-decision backend-mcp
 
 # 7. 构建并启动前端
 docker compose up -d --build frontend
@@ -434,7 +434,7 @@ mvn spring-boot:run
 |----------|-----------|-----------|
 | `INFLUXDB_URL` | `http://localhost:8086` | `http://influxdb:8086` |
 | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/rotation_db` | `jdbc:postgresql://postgres:5432/rotation_db` |
-| `SPRING_REDIS_HOST` | `localhost` | `redis` |
+| `SPRING_DATA_REDIS_HOST` | `localhost` | `redis` |
 | `RABBITMQ_HOST` | `localhost` | `rabbitmq` |
 
 `INTERNAL_TOKEN` 是服务间调用凭证（请求头 `X-Internal-Token`）：scheduler / ai-decision / mcp-agent 用它访问

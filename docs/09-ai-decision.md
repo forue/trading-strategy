@@ -1,6 +1,6 @@
 # AI 决策服务设计文档
 
-> 版本: v1.3 | 创建日期: 2026-05-01 | 更新日期: 2026-10-22 | 更新内容: 信号解读预算放开至 4000 并支持截断重试（见 3.3）；新增外部数据源容错与 push2 熔断（见 3.5）；市场上下文构建增加重试与显式降级标记（见 3.6）；Ollama 能力探测改用 /api/show、错误带上响应体、工具消息格式归一化（见 8.4）
+> 版本: v1.4 | 创建日期: 2026-05-01 | 更新日期: 2026-12-02 | 更新内容: 新增 akshare V8 引擎全局串行闸门，消除进程级 FATAL 崩溃（见 3.13）；信号解读预算放开至 4000 并支持截断重试（见 3.3）；外部数据源容错与 push2 熔断（见 3.5 / 3.12）；市场上下文构建增加重试与显式降级标记（见 3.6）
 
 ---
 
@@ -498,6 +498,41 @@ Ollama 取 `done_reason`，`length` 归一化），Agent 在命中 `length` 时�
 > push2ex（涨停/炸板池）属独立集群，未纳入本闸门，失败不影响 push2 熔断状态。
 > 限流判定兼容两代 akshare：1.20+ 抛 `RateLimitError`（附中文说明），旧版抛
 > `ConnectionError(RemoteDisconnected)`。
+
+### 3.13 akshare V8 引擎全局串行：消除进程级 FATAL 崩溃 (2026-12-02)
+
+**故障现象**：手机端触发 AI 对话后，分析进行到工具调用阶段返回错误；服务日志出现
+`[FATAL:partition_address_space.cc(243)] Check failed: !IsConfigurablePoolInitialized()`，
+来自 `py_mini_racer/libmini_racer.so`，进程直接 abort 并被重启。这是 C++ 层 abort
+（退出码 133），Python 的 `try/except` 与 Agent 的 `wait_for` 都捕获不到，SSE 连接因此断开，
+表现为"还没分析完就报错"。
+
+**根因**：`mini-racer` 是 akshare 的依赖，多个 akshare 接口内部会构造 V8 实例
+（`stock_a_ttm_lyr`、`stock_index_pe_lg`、`futures_main_sina`、`stock_fund_flow_market_em` 等）。
+V8 sandbox 不允许在同一进程内并发构造多个实例。Agent 一轮会并行执行全部工具
+（`agent.py:590` 的 `asyncio.gather`，无并发上限），多个工具内部还有 `asyncio.gather` 扇出
+（`get_full_market_valuation` 3 并发、`get_index_futures_basis` / `get_commodity_futures_trend`
+各 4 并发等）。3.12 的 push2 闸门只覆盖 5 个 push2 接口，挡不住这些 V8 接口。
+
+**复现与验证**（容器隔离进程）：
+- 并发调用 `ak.stock_a_ttm_lyr` + `ak.stock_index_pe_lg`×2 → 必现 FATAL，退出码 133；
+- 同样三个调用串行执行 → 全部正常返回；
+- 单纯并发构造 `MiniRacer()` 或 fork 子进程不会崩，说明触发与 akshare 执行的真实 JS 相关，
+  不能靠"预热 V8"或"限制 fork"规避。
+
+**修复**（`external_data.py`）：新增进程级全局 `asyncio.Lock`，所有 akshare 同步调用统一经
+`_run_with_timeout()` 串行执行。把原先绕过闸门的 8 处裸 `run_in_executor`
+（`get_china_interest_rates` / `get_us_macro_indicators` / `get_margin_trading_data` /
+`get_bdi_index` / `get_china_us_bond_spread`）也改为走该入口，确保**不存在第二条并发路径**。
+锁在 `wait_for` 外层，超时一定释放，避免卡死后续调用。
+
+**代价**：一轮内 N 个 akshare 调用耗时叠加（单次实测 0.5~3s，N 一般 < 15，且有 TTL 缓存）。
+相比进程崩溃导致整次对话失败，该代价可接受。
+
+**验证**：并发调用 `get_full_market_valuation` + `get_index_futures_basis` +
+`get_commodity_futures_trend` → 三个结果全部正常返回，进程存活（退出码 0）；
+新增 `tests/test_akshare_serial_gate.py`（3 条：唯一 executor 入口、全局锁单例且临界区并发峰值 1、
+超时释放锁），全量测试无新增失败。
 
 ---
 

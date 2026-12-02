@@ -240,24 +240,30 @@ GET /signals/history?strategy_type=MODERATE&start_date=2026-04-01&end_date=2026-
 Authorization: Bearer <token>
 
 逻辑:
-  1. 遍历日期范围
-  2. 从Redis读取每日信号 (user:{id}:signals:{type}:{date})，id 取自 Token
-  3. 汇总返回
+  1. 从 Token / 内部凭证确定账号 id
+  2. 优先从 PostgreSQL trade_signals 查询日期范围内的真实信号（长期历史）
+  3. Redis 仅补齐尚未落库的日期 (user:{id}:signals:{type}:{date})
+  4. 汇总返回；PG 不可用时自动降级到 Redis
 ```
 
 ### 5.3 获取信号日历
 
 ```
 GET /signals/calendar?strategy_type=AGGRESSIVE&month=2026-04
+Authorization: Bearer <token>   # 或 X-Internal-Token（内部服务）
 
 逻辑:
-  1. 计算月份起止日期
-  2. 逐日读取该账号的信号缓存 user:{id}:signals:{type}:{date} 与状态缓存 user:{id}:signals:{type}:{date}:status
-  3. 返回当月所有信号；对"已计算但空仓"的日期额外输出空仓标记
+  1. 从 Token / 内部凭证确定账号 id，不接受 query 参数指定账号
+  2. 优先从 PostgreSQL 读取 trade_signals + signal_daily_status（见 docs/05-strategy-engine.md 5.13）
+  3. Redis 仅补齐尚未落库的日期 user:{id}:signals:{type}:{date} 与 :status
+  4. 返回当月所有信号；对"已计算但空仓/持仓不变"的日期输出 EMPTY / HELD 标记
 ```
 
-**空仓标记**：某交易日已计算但无持仓信号时，额外输出一条标记记录（`sector_name="空仓"`），
-供前端日历以独立颜色区分"空仓"与"未计算/无数据"：
+> 前端实际调用策略服务的 `/api/strategy/signals/calendar`（见 `docs/05-strategy-engine.md`）。
+> 两个服务的日历接口共用 `shared/signal_store.py` 查询与标记合成，鉴权与返回结构保持一致。
+
+**状态标记**：某交易日已计算但无持仓信号时，额外输出一条标记记录，供前端日历区分
+"空仓"、"持仓不变"与"未计算/无数据"：
 
 ```json
 {
@@ -268,15 +274,24 @@ GET /signals/calendar?strategy_type=AGGRESSIVE&month=2026-04
   "position_ratio": 0.0,
   "score": 0.0,
   "is_empty_position": true,
+  "is_held_position": false,
   "reason": "市场判定熊市，空仓观望（上涨板块占比6%, 平均涨跌-2.04%）"
 }
 ```
 
+`position_status=HOLD`（无新信号但维持持仓）时输出 `direction=HELD` / `is_held_position=true`
+的"持仓不变"标记，理由为"当日无新信号，维持现有持仓"。前端据此与前一日持仓对比，
+判定日历的"稳/调"状态（见 `docs/02-frontend.md`），否则该日看起来像未计算。
+
 判定说明：
-- 空仓日的信号缓存是空列表 `"[]"`（键存在）而非缺失，因此**不能**用 `if cached:` 判断"是否有信号"，
-  否则空仓标记会被短路而永不输出；须先反序列化再判断列表是否为空
+- 状态标记日的信号缓存是空列表 `"[]"`（键存在）而非缺失，因此**不能**用 `if cached:` 判断"是否有信号"，
+  否则标记会被短路而永不输出；须先反序列化再判断列表是否为空
 - 既无信号缓存也无 `:status` 缓存 → 视为"未计算/无数据"，不输出标记
-- 前端识别规则：`sig.is_empty_position === true || sig.direction === 'EMPTY'`
+- `:status` 缺失或 JSON 损坏时**不输出**任何标记。标记只能由明确写入的
+  `position_status=EMPTY` / `HOLD` 触发，避免缓存异常把历史日期误标成空仓且前端不会自行清除
+- 前端识别规则：`sig.is_empty_position === true || sig.direction === 'EMPTY'`（空仓）；
+  `sig.is_held_position === true || sig.direction === 'HELD'`（持仓不变）；
+  日历加载时在空响应或请求失败时清空旧数据，切换策略/月份时以最后一次请求结果为准
 
 ### 5.4 推送通道配置
 

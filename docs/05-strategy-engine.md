@@ -1,8 +1,8 @@
 # 策略引擎服务设计文档
 
-> 版本: v2.2 | 更新日期: 2026-09-21 | 更新: 复盘行情源改为 `sector_kline.open` + `sector_capital_flow.index_close`（5.13）；新增信号落库与复盘统计；北向资金相关采集/展示已停用
+> 版本: v2.3 | 更新日期: 2026-12-02 | 更新: 新增历史信号隔离重算与回填工具（5.14）；新增日级状态持久化、PG 优先查询与复盘统计（5.13）
 >
-> 历史版本: v2.0 (2026-09-06) T+1回测、19因子体系、动态权重
+> 历史版本: v2.2 (2026-09-21) 复盘行情源改为 `sector_kline.open` + `sector_capital_flow.index_close`，北向资金相关采集/展示已停用；v2.0 (2026-09-06) T+1回测、19因子体系、动态权重
 
 ---
 
@@ -451,9 +451,11 @@ POST /internal/users/{user_id}/purge   # 仅 X-Internal-Token，删除该账号�
   已存在清仓 SELL 记录（`direction=SELL` 且 `reason` 含"清仓"），则保留这些清仓记录并同步写入
   `:status`（`position_status=EMPTY`、`empty_reason` 取清仓理由），避免"空仓重算"用空列表
   覆盖掉"当日已清仓"的历史事实
-- **日历空仓标记**：`/signals/calendar` 对"已计算但空仓"的日期输出标记记录
-  （`direction=EMPTY` / `is_empty_position=true`），供前端日历以独立颜色区分空仓与未计算，
-  详见 `docs/06-signal-notification.md` 5.3
+- **日历状态标记**：`/signals/calendar` 对"已计算但无新信号"的日期输出标记记录：
+  `position_status=EMPTY` → `direction=EMPTY`（空仓），
+  `position_status=HOLD` → `direction=HELD`（持仓不变，无新信号但维持持仓）。
+  前端据此对比前后交易日的有效持仓，判定"空/清/建/调/稳"五状态，
+  详见 `docs/06-signal-notification.md` 5.3 与 `docs/02-frontend.md`
 
 ### 5.2 获取策略配置
 
@@ -532,9 +534,16 @@ GET /positions?strategy_type=AGGRESSIVE
 
 ```
 GET /signals/calendar?strategy_type=AGGRESSIVE&month=2026-04
+Authorization: Bearer <token>   # 或 X-Internal-Token（内部服务）
 
-响应: 从Redis缓存读取当月所有信号
+响应: 从 PostgreSQL 长期历史读取当月信号与日级状态，Redis 仅补齐未落库日期
 ```
+
+- 前端仪表盘日历调用本接口（`/api/strategy/signals/calendar`）；
+- PG 数据源为 `trade_signals` + `signal_daily_status`，由 `shared/signal_store.py` 统一查询并合成
+  EMPTY/HELD 标记（见 `docs/06-signal-notification.md` 5.3）；
+- Redis 仅兜底尚未落库的历史日期：`user:{id}:signals:{type}:{date}` 与 `:status`；
+- PG 不可用时自动降级到 Redis，不返回 500；缓存与 PG 均无记录的日期视为未计算，不输出标记。
 
 ### 5.6 策略回测
 
@@ -878,13 +887,30 @@ requests、numpy 计算）的路由都会卡住所有其他请求。实测：`/d
 
 | 表 | 说明 |
 |----|------|
-| `trade_signals` | 信号落库（`/calculate` 生成信号后写入），唯一键 `uk_trade_signals_user (user_id, signal_date, strategy_type, sector_code, direction)`；索引 `idx_trade_signals_user` |
+| `trade_signals` | 板块级信号落库（`/calculate` 生成信号后写入），唯一键 `uk_trade_signals_user (user_id, signal_date, strategy_type, sector_code, direction)`；索引 `idx_trade_signals_user` |
+| `signal_daily_status` | 日级状态表：`EMPTY`（空仓）/ `HOLD`（持仓不变），唯一键 `uk_signal_daily_status (user_id, signal_date, strategy_type)`；索引 `idx_signal_daily_status_query`。空仓日没有板块信号行，必须靠本表才能在缓存过期后还原日历状态标记 |
 | `signal_outcomes` | 信号结果回填表，唯一键 `uk_signal_outcomes_user (user_id, signal_date, strategy_type, sector_code, direction, horizon_days)`；索引 `idx_signal_outcomes_perf` / `idx_signal_outcomes_user` |
 
-两表都带 `user_id BIGINT NOT NULL DEFAULT 1`，历史数据归管理员账号。
+`trade_signals` 带 `user_id BIGINT NOT NULL DEFAULT 1`，历史数据归管理员账号；
+另外两表 `user_id NOT NULL`（无默认值，写入必须显式带账号）。
 建表与老库补列/换唯一键在服务启动时由 `ensure_schema()` 幂等执行（失败降级，不影响主链路）；
 老库的旧唯一键（不含 `user_id`）会先被删除再加新键，否则两个账号同一天同板块同方向会互相覆盖。
-查询接口（`/signals/performance`、`/signals/calendar`、`/signals/sync`、`/signals/backfill`）默认只读当前账号的数据。
+账号删除时 `purge_user_rows()` 会清理三张表，避免 id 重用后读到旧账号数据。
+
+**落库可靠性**：`save_signals()` / `save_daily_status()` 内置重试 3 次（退避 0.5s/1s/1.5s），
+最终失败写入 `services/strategy/data/pending_signal_writes.jsonl` 并以 `[SIGNAL_PG_WRITE_FAILED]`
+日志告警；`/signals/sync` 触发 `replay_pending_writes()` 重放队列（失败保留原行，不重复入队）。
+落库异常不会中断信号生成。
+
+**查询优先级**：`/signals/calendar`（策略 + 通知）、`/signals/today`（策略 + 通知）、
+`/signals/history`（通知）统一走共享查询层 `shared/signal_store.py`，PG 优先、Redis 补齐未落库日期；
+PG 不可用时 `query_signals` / `query_daily_status` 返回空并降级到 Redis，不抛 500。
+Redis 只作当日热缓存（TTL 7 天），历史复盘不再依赖它。`/signals/performance` 本就只读 PG。
+
+**历史补录**：`sync_from_cache(lookback_days=7)` 在信号缓存存活期内把 `trade_signals` 与
+`signal_daily_status` 一并补录（`/signals/sync` 入口）；更早的过期缓存无法恢复。
+调度器每次启动自动调用 `/signals/sync?all_users=true`（`_trigger_signal_sync`）补跑一次，
+把存活缓存与待补录队列兜底入库。
 
 **统计口径**
 
@@ -900,6 +926,59 @@ requests、numpy 计算）的路由都会卡住所有其他请求。实测：`/d
   | `forward_return` | 板块价格变动 `exit/entry − 1`，未调整方向、未扣成本 |
   | `direction_return` | 方向收益 = `forward_return ×`（买入 +1 / 卖出 −1） |
   | `net_return` | 净收益 = `direction_return − cost_rate` |
+
+### 5.14 历史信号隔离重算与回填（2026-12）
+
+> 实现在 `history_recalc.py`，三个内部端点在 `main.py`。用于修复"历史交易日无信号/状态记录、
+> Redis 缓存已过期无法恢复"造成的日历空缺；**不要用 `/calculate` 补历史**。
+
+**为什么不能用 `/calculate` 重算历史**
+
+`/calculate` 是生产链路：读的是**当前** Redis 持仓与 TTL 内的 market_regime / 清仓留痕（不是当日历史值），
+写生产信号/持仓 Redis，覆盖 `trade_signals`，并经 RabbitMQ 广播 `signal.generated` 触发通知与 fund 实盘。
+2026-12-02 曾对 2026-11-24 触发一次 `/calculate/all?signal_date=...`，写入 24 条错误信号、
+9 条状态与 3 条空净值记录（均已清理）。
+
+**隔离设计**
+
+| 项 | `/calculate` | `/internal/history-recalc*` |
+|---|---|---|
+| 持仓 | 当前 Redis `positions` | PG `trade_signals` 推演到信号日前 |
+| regime | Redis 按日键（TTL 30 天） | PG `signal_daily_status.market_regime` |
+| 板块数据 | 当日 Redis/InfluxDB 快照 | 历史快照，`_history` 截断到信号日，无未来函数 |
+| 输出 | 生产 Redis + PG + MQ | 仅 `history_recalc_results` 独立表 |
+| 通知/实盘 | 广播 `signal.generated` | 不广播、不写 Redis、不动 fund |
+
+持仓推演语义：BUY 代表**目标组合**（最近一次 BUY 集合整体替换），后续 SELL 从中移除，
+不是把全部历史 BUY 累加——否则早已被替换的板块会残留，把"持仓不变"误判成"调仓"。
+这与前端日历 `effectivePosition()` 的虚拟持仓口径一致。
+
+**数据表**
+
+`history_recalc_results`：独立表，唯一键 `uk_recalc_run (run_id, user_id, strategy_type, signal_date, sector_code, direction)`，
+带 `position_status / market_regime / empty_reason` 与 `computed_at`。`run_id` 区分多次重算，同 ID 重复执行幂等覆盖。
+
+**端点**（均需 `X-Internal-Token`，不暴露给前端用户）
+
+```
+POST /internal/history-recalc?run_id=&start_date=&end_date=&user_id=&strategy_type=&dry_run=true
+     - 重算并写入 history_recalc_results；dry_run=true 时只返回结果不落库
+POST /internal/history-recalc/compare?run_id=&start_date=&end_date=&user_id=&strategy_type=
+     - 逐日对比重算结果与生产 PG：only_in_prod / only_in_recalc / changed / identical
+POST /internal/history-recalc/apply?run_id=&start_date=&end_date=&user_id=&strategy_type=
+     - 确认后回填 trade_signals / signal_daily_status（按业务唯一键幂等覆盖）；只加行不删行
+```
+
+**回填流程**：`dry_run` 核对 → `compare` 确认差异 → 手工清理目标日期的污染行
+（`trade_signals` / `signal_daily_status` / 相关 Redis 键）→ `apply` 回填 → 浏览器核对日历流转。
+
+**2026-11-24 实操记录**：重算 9 个（账号 × 策略）组合，AGGRESSIVE / MODERATE 均为 0 信号 + HOLD，
+CONSERVATIVE 三组各 3 条 BUY（目标组合未变，属历史真实信号）。`apply` 返回
+`days=9, signals=9, statuses=9`，最终 PG 中 9 条日级状态全部 `HOLD / NEUTRAL`。
+日历流转恢复为 11/23「建」→ 11/24「稳」→ 11/25「清」→ 11/26「建」→ 11/27「调」→ 11/30「稳」。
+
+**边界**：`regime_history` 缺失时熊市连续确认可能失真，结果中通过 `regime_history_used` 标注；
+`apply` 只覆盖不删除多余行，调用前必须清理污染数据。
 
 ---
 
