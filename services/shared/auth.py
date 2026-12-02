@@ -115,6 +115,39 @@ def try_get_current_user(authorization: Optional[str]) -> Optional[CurrentUser]:
         return None
 
 
+def verify_internal_token(provided: Optional[str], expected: str) -> bool:
+    """恒定时间比较内部令牌；任一为空一律拒绝（杜绝缺配即管理员）"""
+    if not provided or not expected:
+        return False
+    return hmac.compare_digest(str(provided), str(expected))
+
+
+class SystemActor:
+    """内部服务调用者：数据归属管理员账号"""
+
+    user_id = ADMIN_USER_ID
+    username = "system"
+    role = "ADMIN"
+
+
+def resolve_actor(
+    authorization: Optional[str],
+    internal_token: Optional[str],
+    configured_token: str,
+) -> CurrentUser | SystemActor:
+    """统一身份解析（S1 根本修复）。
+
+    优先级：内部令牌 > 浏览器 JWT；两者皆无/无效一律抛 AuthError，
+    **不再有"未配置令牌就当管理员"的 fail-open 分支**。任何服务缺配
+    INTERNAL_TOKEN 时，内部调用必须显式携带令牌，否则 401。
+    """
+    if verify_internal_token(internal_token, configured_token):
+        return SystemActor()
+    if authorization:
+        return get_current_user(authorization)
+    raise AuthError("缺少访问凭证")
+
+
 def user_scope(user_id: int) -> str:
     """按用户隔离的 Redis 键前缀"""
     return f"user:{user_id}"

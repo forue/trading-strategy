@@ -24,6 +24,7 @@ class RabbitMQManager:
     _user: str = "guest"
     _password: str = ""
     _exchange_declared: bool = False
+    max_retries: int = 2  # 消费失败重试次数，耗尽后进死信队列（不再静默丢弃）
 
     def __new__(cls) -> "RabbitMQManager":
         if cls._instance is None:
@@ -175,27 +176,60 @@ class RabbitMQManager:
                 channel = connection.channel()
 
                 channel.exchange_declare(exchange=exchange, exchange_type="topic", durable=True)
-                result = channel.queue_declare(queue=queue, durable=durable)
+                # 死信交换机 + 队列（S7）：重试耗尽的消息进 DLQ 而不是被丢弃，
+                # 便于人工排查与重放。arguments 把本队列的死信路由到 dlq。
+                dlx = f"{exchange}.dlx"
+                dlq = f"{queue}.dlq"
+                channel.exchange_declare(exchange=dlx, exchange_type="topic", durable=True)
+                channel.queue_declare(queue=dlq, durable=durable)
+                channel.queue_bind(exchange=dlx, queue=dlq, routing_key="#")
+                result = channel.queue_declare(
+                    queue=queue,
+                    durable=durable,
+                    arguments={"x-dead-letter-exchange": dlx},
+                )
                 channel.queue_bind(exchange=exchange, queue=result.method.queue, routing_key=routing_key)
 
                 # 流控：每次只拉取 1 条消息，处理完再拿下一条，防止慢消费者积压
                 channel.basic_qos(prefetch_count=1)
 
                 def _wrapper(ch, method, properties, body):
-                    """包装回调，处理完成后手动确认"""
+                    """包装回调：成功 ACK；重试耗尽进死信队列（绝不静默丢弃）"""
                     try:
                         callback(ch, method, properties, body)
                         ch.basic_ack(delivery_tag=method.delivery_tag)
                     except Exception as e:
-                        # 消息处理失败：重试 1 次（requeue），仍失败则丢弃（避免死循环）
-                        retry_count = (properties.headers or {}).get("x-retry-count", 0)
-                        if retry_count < 1:
-                            logger.warning(f"消息处理失败，重试({retry_count + 1}/1): {e}")
-                            # 无法直接修改 headers 重试，采用 requeue
+                        retry_count = int((properties.headers or {}).get("x-retry-count", 0) or 0)
+                        if retry_count < self.max_retries:
+                            logger.warning(f"消息处理失败，重试({retry_count + 1}/{self.max_retries}): {e}")
                             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
                         else:
-                            logger.error(f"消息处理失败(已重试)，丢弃: {e}")
-                            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+                            # 发布到 DLQ，携带原 routing_key、失败原因与重试次数
+                            headers = dict(properties.headers or {})
+                            headers.update({
+                                "x-failure-reason": str(e)[:500],
+                                "x-retry-count": retry_count,
+                                "x-original-queue": queue,
+                                "x-original-routing-key": method.routing_key,
+                            })
+                            try:
+                                ch.basic_publish(
+                                    exchange=dlx,
+                                    routing_key=method.routing_key,
+                                    body=body,
+                                    properties=pika.BasicProperties(
+                                        headers=headers,
+                                        delivery_mode=2,
+                                    ),
+                                )
+                                ch.basic_ack(delivery_tag=method.delivery_tag)
+                                logger.error(
+                                    f"[SIGNAL_MQ_DLQ] 消息进死信队列: queue={dlq}, "
+                                    f"routing_key={method.routing_key}, reason={str(e)[:200]}"
+                                )
+                            except Exception as dlq_err:
+                                logger.critical(f"死信队列写入也失败，拒绝消息避免丢失: {dlq_err}")
+                                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
 
                 channel.basic_consume(queue=result.method.queue, on_message_callback=_wrapper, auto_ack=False)
                 logger.info(f"RabbitMQ 消费者启动: queue={queue}, routing_key={routing_key}")

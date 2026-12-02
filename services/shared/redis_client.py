@@ -50,8 +50,8 @@ class RedisManager:
         if self._client:
             try:
                 self._client.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"Redis 关闭连接失败: {e}")
             self._client = None
     
     @property
