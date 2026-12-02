@@ -10,16 +10,18 @@ from functools import lru_cache
 from contextlib import asynccontextmanager
 from loguru import logger
 
+from shared import akshare_lock, run_akshare
+
+
+# akshare 全局串行闸门已下沉到 shared.akshare_gate（H13），三个服务共用。
+# 保留以下别名是为了兼容既有测试与内部引用，实现完全在共享库。
+def _akshare_lock() -> asyncio.Lock:
+    return akshare_lock()
+
 
 async def _run_with_timeout(func, *args, timeout: int = 20, **kwargs):
-    """在线程池中执行同步函数，带超时控制"""
-    try:
-        return await asyncio.wait_for(
-            asyncio.get_event_loop().run_in_executor(None, lambda: func(*args, **kwargs)),
-            timeout=timeout,
-        )
-    except asyncio.TimeoutError:
-        raise TimeoutError(f"AkShare 调用超时({timeout}s)")
+    """所有 akshare 同步调用的统一入口：进程内全局串行 + 超时控制"""
+    return await run_akshare(func, *args, timeout=timeout, **kwargs)
 
 
 # ============================================================
@@ -437,7 +439,7 @@ async def get_china_interest_rates() -> dict:
 
     # LPR
     try:
-        df = await asyncio.get_event_loop().run_in_executor(None, ak.interest_rate_lpr_em)
+        df = await _run_with_timeout(ak.interest_rate_lpr_em, timeout=20)
         if df is not None and not df.empty:
             result["lpr"] = _df_to_records(df.tail(5))
     except Exception as e:
@@ -445,7 +447,7 @@ async def get_china_interest_rates() -> dict:
 
     # 存款准备金率
     try:
-        df = await asyncio.get_event_loop().run_in_executor(None, ak.macro_china_reserve_requirement_ratio)
+        df = await _run_with_timeout(ak.macro_china_reserve_requirement_ratio, timeout=20)
         if df is not None and not df.empty:
             result["rrr"] = _df_to_records(df.tail(5))
     except Exception as e:
@@ -453,7 +455,7 @@ async def get_china_interest_rates() -> dict:
 
     # SHIBOR
     try:
-        df = await asyncio.get_event_loop().run_in_executor(None, ak.interest_rate_shibor_js)
+        df = await _run_with_timeout(ak.interest_rate_shibor_js, timeout=20)
         if df is not None and not df.empty:
             result["shibor"] = _df_to_records(df.tail(5))
     except Exception as e:
@@ -486,7 +488,7 @@ async def get_us_macro_indicators() -> dict:
             func = getattr(ak, func_name, None)
             if func is None:
                 continue
-            df = await asyncio.get_event_loop().run_in_executor(None, func)
+            df = await _run_with_timeout(func, timeout=20)
             if df is not None and not df.empty:
                 latest = df.tail(1).to_dict(orient="records")[0]
                 result["indicators"].append({"name": name, "latest": latest})
@@ -513,7 +515,7 @@ async def get_margin_trading_data(days: int = 10) -> dict:
 
     # 上海融资融券
     try:
-        df = await asyncio.get_event_loop().run_in_executor(None, ak.stock_margin_sse_js)
+        df = await _run_with_timeout(ak.stock_margin_sse_js, timeout=20)
         if df is not None and not df.empty:
             result["shanghai"] = _df_to_records(df.tail(days))
     except Exception as e:
@@ -521,7 +523,7 @@ async def get_margin_trading_data(days: int = 10) -> dict:
 
     # 深圳融资融券
     try:
-        df = await asyncio.get_event_loop().run_in_executor(None, ak.stock_margin_szse_js)
+        df = await _run_with_timeout(ak.stock_margin_szse_js, timeout=20)
         if df is not None and not df.empty:
             result["shenzhen"] = _df_to_records(df.tail(days))
     except Exception as e:
@@ -582,7 +584,7 @@ async def get_bdi_index() -> dict:
 
     import akshare as ak
     try:
-        df = await asyncio.get_event_loop().run_in_executor(None, ak.macro_shipping_bdi)
+        df = await _run_with_timeout(ak.macro_shipping_bdi, timeout=20)
         if df is None or df.empty:
             return {"error": "BDI 数据为空"}
 
@@ -613,9 +615,7 @@ async def get_china_us_bond_spread(days: int = 30) -> dict:
     try:
         from datetime import datetime, timedelta
         start = (datetime.now() - timedelta(days=days * 2)).strftime("%Y%m%d")
-        df = await asyncio.get_event_loop().run_in_executor(
-            None, lambda: ak.bond_zh_us_yield_em(start_date=start)
-        )
+        df = await _run_with_timeout(ak.bond_zh_us_yield_em, start_date=start, timeout=25)
         if df is None or df.empty:
             return {"error": "中美债收益率数据为空"}
 

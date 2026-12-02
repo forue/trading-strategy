@@ -6,6 +6,7 @@ import asyncio
 import threading
 from typing import Optional
 from datetime import datetime
+from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Header
 from pydantic import BaseModel
@@ -22,6 +23,7 @@ from shared import (
     RabbitMQManager,
     RedisManager,
     get_current_user,
+    install_exception_handlers,
     set_jwt_secret,
     success_response,
     user_scope,
@@ -255,6 +257,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AI 决策服务", version="1.0.0", lifespan=lifespan)
+install_exception_handlers(app)
 
 
 # ============================================================
@@ -1125,14 +1128,24 @@ async def update_config(request: UpdateConfigRequest, authorization: str | None 
 
 
 @app.get("/api/ai/models")
-async def list_models(base_url: str = ""):
-    """获取 Ollama 可用模型列表"""
+async def list_models(
+    base_url: str = "",
+    authorization: str | None = Header(None, alias="Authorization"),
+):
+    """获取 Ollama 可用模型列表（加认证 + SSRF 防护）"""
+    _require_user(authorization)
+    from shared import UnsafeURLError, validate_outbound_url
     try:
         url = base_url or settings.ollama_base_url
+        # 仅放行已配置的 Ollama 主机；用户传入的任意 URL 必须过 SSRF 校验
+        allow = (urlparse(settings.ollama_base_url).hostname or "",)
+        validate_outbound_url(url, allow_hosts=allow)
         from .model_adapter import OllamaClient
         client = OllamaClient(base_url=url, model="")
         models = await client.list_models()
         return success_response(data={"models": models})
+    except UnsafeURLError as e:
+        raise HTTPException(status_code=400, detail=f"不安全的模型服务地址: {e}")
     except Exception as e:
         logger.error(f"获取模型列表失败: {e}")
         return success_response(data={"models": []})
@@ -1148,6 +1161,14 @@ def _get_provider_mgr(user_id: int):
     return ProviderManager(redis_mgr.client, user_id)
 
 
+def _masked_provider(provider) -> dict:
+    """提供商序列化：api_key 只回显末 4 位，避免明文外泄（H2 修复）"""
+    data = provider.model_dump()
+    key = data.get("api_key") or ""
+    data["api_key"] = ("*" * max(0, len(key) - 4)) + key[-4:] if key else ""
+    return data
+
+
 @app.get("/api/ai/providers")
 async def list_providers(configured_only: bool = False, authorization: str | None = Header(None, alias="Authorization")):
     """获取当前用户的提供商列表"""
@@ -1158,7 +1179,7 @@ async def list_providers(configured_only: bool = False, authorization: str | Non
             providers = mgr.get_configured()
         else:
             providers = mgr.get_all()
-        return success_response(data=[p.model_dump() for p in providers])
+        return success_response(data=[_masked_provider(p) for p in providers])
     except Exception as e:
         logger.error(f"获取提供商列表失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1173,7 +1194,7 @@ async def get_provider(provider_id: str, authorization: str | None = Header(None
         provider = mgr.get(provider_id)
         if not provider:
             raise HTTPException(status_code=404, detail="提供商不存在")
-        return success_response(data=provider.model_dump())
+        return success_response(data=_masked_provider(provider))
     except HTTPException:
         raise
     except Exception as e:

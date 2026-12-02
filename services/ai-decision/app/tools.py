@@ -1628,8 +1628,8 @@ class MCPToolExecutor:
                             "recent_flow_yi": round(late_flow / 1e8, 2),
                             "latest_change_pct": round(changes[-1], 2),
                         }
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning(f"[SIGNAL_PARSE] 信号解析跳过: {e}")
                 return None
 
             sem = asyncio.Semaphore(5)
