@@ -5,6 +5,7 @@ import json
 import asyncio
 import threading
 from datetime import datetime
+import time
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, HTTPException, Header
 from loguru import logger
 
@@ -19,7 +20,9 @@ from shared import (
     AuthError,
     RabbitMQManager,
     RedisManager,
+    install_exception_handlers,
     get_current_user,
+    resolve_actor,
     set_jwt_secret,
     user_scope,
 )
@@ -29,6 +32,7 @@ logger.remove()
 logger.add(sys.stderr, level=settings.log_level)
 
 app = FastAPI(title="信号通知服务", version="1.2.0")
+install_exception_handlers(app)
 
 # 初始化连接管理器
 rmq = RabbitMQManager()
@@ -65,18 +69,43 @@ def _require_user(authorization: str | None):
 def _resolve_user_id(
     authorization: str | None, internal_token: str | None = None,
 ) -> int:
-    """确定信号数据归属账号
+    """确定信号数据归属账号（统一到 shared.resolve_actor，杜绝 fail-open）"""
+    try:
+        return int(resolve_actor(authorization, internal_token, settings.internal_token).user_id)
+    except AuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
 
-    浏览器带 JWT；ai-decision 等内部服务带共享密钥。两者皆无时保持旧行为
-    （视为管理员），但一旦配置了 INTERNAL_TOKEN 就拒绝匿名请求。
-    """
-    if settings.internal_token and internal_token and internal_token == settings.internal_token:
-        return ADMIN_USER_ID
-    if authorization:
-        return int(_require_user(authorization).user_id)
-    if settings.internal_token:
-        raise HTTPException(status_code=401, detail="缺少访问凭证")
-    return ADMIN_USER_ID
+
+# M20：后台线程存活跟踪，健康探针据此判断真实状态，线程崩溃不再"无感"
+_bg_threads: dict[str, dict] = {}
+_mq_thread: threading.Thread | None = None
+_ai_thread: threading.Thread | None = None
+_watchdog_thread: threading.Thread | None = None
+
+
+def _start_tracked_thread(name: str, target) -> threading.Thread:
+    """启动后台线程并包装目标函数：异常记录但不静默退出，供 /health 检测"""
+    state = {"thread": None, "last_error": None, "last_error_at": None}
+
+    def wrapped():
+        while True:
+            try:
+                target()
+                # target 正常返回视为异常退出（这些应为无限循环）
+                state["last_error"] = "thread returned unexpectedly"
+                state["last_error_at"] = datetime.now().isoformat()
+                logger.error(f"[BG_THREAD] {name} 意外退出，5s 后重启")
+            except Exception as e:
+                state["last_error"] = str(e)[:300]
+                state["last_error_at"] = datetime.now().isoformat()
+                logger.error(f"[BG_THREAD] {name} 异常: {e}，5s 后重启")
+            time.sleep(5)
+
+    t = threading.Thread(target=wrapped, name=name, daemon=True)
+    state["thread"] = t
+    _bg_threads[name] = state
+    t.start()
+    return t
 
 
 @app.on_event("startup")
@@ -97,14 +126,17 @@ async def startup_event():
         db=settings.redis_db,
     )
     _migrate_legacy_notify_config()
-    # 连接建立后启动 RabbitMQ 消费者
-    global _mq_thread
-    _mq_thread = threading.Thread(target=start_rabbitmq_consumer, daemon=True)
-    _mq_thread.start()
-    # AI解读结果消费者（合并AI分析后推送）
-    threading.Thread(target=start_ai_consumer, daemon=True).start()
-    # 待推送超时兜底
-    threading.Thread(target=start_pending_watchdog, daemon=True).start()
+    # M17：服务重启后从 Redis 恢复待推送项，避免信号丢失
+    restored = _restore_pending_from_redis()
+    if restored:
+        logger.info(f"[PENDING_PUSH] 已从 Redis 恢复 {restored} 条待推送信号")
+    # 连接建立后启动 RabbitMQ 消费者（M20：所有后台线程纳入存活跟踪）
+    global _mq_thread, _ai_thread, _watchdog_thread
+    _mq_thread = _start_tracked_thread("mq_consumer", start_rabbitmq_consumer)
+    _ai_thread = _start_tracked_thread("ai_consumer", start_ai_consumer)
+    _watchdog_thread = _start_tracked_thread("pending_watchdog", start_pending_watchdog)
+    # WS 心跳：保持手机端经 Cloudflare 隧道的长连接活跃
+    _main_loop.create_task(ws_manager.heartbeat_loop())
     logger.info("信号通知服务启动完成")
 
 
@@ -192,9 +224,54 @@ def _migrate_legacy_notify_config():
         logger.warning(f"迁移历史推送通道配置失败: {e}")
 
 
-# 等待 AI 解读的待推送消息：{f"{strategy}:{date}": {payload, created_at}}
+# 等待 AI 解读的待推送消息：持久化到 Redis（M17），服务重启后可恢复。
+# 内存字典保留为快速索引，但每次写操作同步写 Redis，恢复时以 Redis 为准。
 _pending_push: dict[str, dict] = {}
 _pending_lock = threading.Lock()
+_PENDING_PUSH_PREFIX = "signal:pending_push:"
+_PENDING_PUSH_TTL = 300  # 5 分钟，覆盖 ai_push_wait_seconds
+
+
+def _pending_redis_key(key: str) -> str:
+    return f"{_PENDING_PUSH_PREFIX}{key}"
+
+
+def _persist_pending(key: str, item: dict) -> None:
+    """同步持久化单个待推送项到 Redis（失败不影响主流程，仅告警）"""
+    try:
+        redis_mgr.setex(_pending_redis_key(key), _PENDING_PUSH_TTL, json.dumps(item, ensure_ascii=False))
+    except Exception as e:
+        logger.warning(f"[PENDING_PUSH] 持久化失败: key={key}, {e}")
+
+
+def _remove_pending(key: str) -> None:
+    """从内存和 Redis 同时移除待推送项"""
+    _pending_push.pop(key, None)
+    try:
+        redis_mgr.delete(_pending_redis_key(key))
+    except Exception as e:
+        logger.warning(f"[PENDING_PUSH] 删除失败: key={key}, {e}")
+
+
+def _restore_pending_from_redis() -> int:
+    """启动时从 Redis 恢复待推送项"""
+    restored = 0
+    try:
+        client = redis_mgr.client
+        for key in client.scan_iter(match=f"{_PENDING_PUSH_PREFIX}*", count=100):
+            try:
+                raw = client.get(key)
+                if raw:
+                    item = json.loads(raw)
+                    local_key = key.decode() if isinstance(key, bytes) else key
+                    local_key = local_key[len(_PENDING_PUSH_PREFIX):]
+                    _pending_push[local_key] = item
+                    restored += 1
+            except Exception as e:
+                logger.warning(f"[PENDING_PUSH] 恢复单项失败: {key}, {e}")
+    except Exception as e:
+        logger.warning(f"[PENDING_PUSH] 从 Redis 恢复失败: {e}")
+    return restored
 
 
 def _pending_key(strategy_type: str, signal_date: str, user_id=None) -> str:
@@ -295,52 +372,54 @@ def _has_trade_signal(signals: list) -> bool:
 
 
 def start_rabbitmq_consumer():
-    """启动RabbitMQ消费者，监听策略信号"""
+    """启动RabbitMQ消费者，监听策略信号
+
+    异常必须由 shared 的统一 wrapper 处理（重试→死信队列），
+    不能在此吞掉，否则消息会被 ACK 后静默丢失（S7）。
+    """
     def callback(ch, method, properties, body):
-        try:
-            message = json.loads(body)
-            event = message.get("event", "")
-            logger.info(f"收到消息: {event}, routing_key={method.routing_key}")
+        message = json.loads(body)
+        event = message.get("event", "")
+        logger.info(f"收到消息: {event}, routing_key={method.routing_key}")
 
-            if event == "signals_generated":
-                signals = message.get("signals", [])
-                strategy_type = message.get("strategy_type", "")
-                signal_date = message.get("signal_date", datetime.now().strftime("%Y-%m-%d"))
-                # 旧消息可能没有 user_id（改造前的全局信号），归到管理员账号
-                user_id = int(message.get("user_id") or ADMIN_USER_ID)
+        if event == "signals_generated":
+            signals = message.get("signals", [])
+            strategy_type = message.get("strategy_type", "")
+            signal_date = message.get("signal_date", datetime.now().strftime("%Y-%m-%d"))
+            # 旧消息可能没有 user_id（改造前的全局信号），归到管理员账号
+            user_id = int(message.get("user_id") or ADMIN_USER_ID)
 
-                # 1. 缓存 + 只下发该账号的在线连接（不等待AI，保证前端及时可见）
-                _broadcast_and_cache(signals, strategy_type, signal_date, user_id)
+            # 1. 缓存 + 只下发该账号的在线连接（不等待AI，保证前端及时可见）
+            _broadcast_and_cache(signals, strategy_type, signal_date, user_id)
 
-                # 2. 外部推送：有买卖信号且开启AI推送时，等待AI解读合并后再推送
-                if settings.ai_push_enabled and _has_trade_signal(signals):
-                    with _pending_lock:
-                        _pending_push[_pending_key(strategy_type, signal_date, user_id)] = {
-                            "signals": signals,
-                            "strategy_type": strategy_type,
-                            "signal_date": signal_date,
-                            "user_id": user_id,
-                            "created_at": datetime.now().timestamp(),
-                        }
-                    logger.info(
-                        f"信号已暂存，等待AI解读后合并推送 "
-                        f"(最多等待{settings.ai_push_wait_seconds}s): user={user_id}, "
-                        f"{strategy_type} {signal_date}"
-                    )
-                elif not _has_trade_signal(signals):
-                    # 空仓/清仓（无买卖信号）：仅缓存与下发，不推送外部渠道。
-                    # "今日无信号"属于可从前端直接获知的状态，推送只会造成打扰
-                    logger.info(
-                        f"无买卖信号，跳过外部推送: user={user_id}, {strategy_type} {signal_date}"
-                    )
-                else:
-                    _do_push(signals, strategy_type, signal_date, user_id)
-                    logger.info(
-                        f"信号处理完成: user={user_id}, {len(signals)}条, strategy={strategy_type}"
-                    )
-
-        except Exception as e:
-            logger.error(f"消息处理失败: {e}")
+            # 2. 外部推送：有买卖信号且开启AI推送时，等待AI解读合并后再推送
+            if settings.ai_push_enabled and _has_trade_signal(signals):
+                with _pending_lock:
+                    pending_key = _pending_key(strategy_type, signal_date, user_id)
+                    pending_item = {
+                        "signals": signals,
+                        "strategy_type": strategy_type,
+                        "signal_date": signal_date,
+                        "user_id": user_id,
+                        "created_at": datetime.now().timestamp(),
+                    }
+                    _pending_push[pending_key] = pending_item
+                    _persist_pending(pending_key, pending_item)
+                logger.info(
+                    f"信号已暂存，等待AI解读后合并推送 "
+                    f"(最多等待{settings.ai_push_wait_seconds}s): user={user_id}, "
+                    f"{strategy_type} {signal_date}"
+                )
+            elif not _has_trade_signal(signals):
+                # 空仓/清仓（无买卖信号）：仅缓存与下发，不推送外部渠道
+                logger.info(
+                    f"无买卖信号，跳过外部推送: user={user_id}, {strategy_type} {signal_date}"
+                )
+            else:
+                _do_push(signals, strategy_type, signal_date, user_id)
+                logger.info(
+                    f"信号处理完成: user={user_id}, {len(signals)}条, strategy={strategy_type}"
+                )
 
     try:
         rmq.consume(
@@ -367,7 +446,9 @@ def start_ai_consumer():
             key = _pending_key(strategy_type, signal_date, user_id)
 
             with _pending_lock:
-                pending = _pending_push.pop(key, None)
+                pending = _pending_push.get(key)
+                if pending:
+                    _remove_pending(key)
 
             if not pending:
                 logger.debug(f"无待推送信号与AI解读匹配: {key}")
@@ -403,7 +484,8 @@ def start_pending_watchdog():
             with _pending_lock:
                 for key, item in list(_pending_push.items()):
                     if now - item["created_at"] >= settings.ai_push_wait_seconds:
-                        expired.append(_pending_push.pop(key))
+                        expired.append(item)
+                        _remove_pending(key)
             for item in expired:
                 logger.warning(
                     f"等待AI解读超时({settings.ai_push_wait_seconds}s)，降级推送: "
@@ -420,9 +502,15 @@ def start_pending_watchdog():
 @app.get("/health")
 async def health_check():
     checks = {}
-    # RabbitMQ consumer thread
-    mq_alive = _mq_thread is not None and _mq_thread.is_alive()
-    checks["mq_consumer"] = {"status": "pass" if mq_alive else "fail"}
+    # 后台线程真实存活状态（M20）：三个线程任一死亡即 fail
+    for name, state in _bg_threads.items():
+        thread = state.get("thread")
+        alive = thread is not None and thread.is_alive()
+        checks[name] = {
+            "status": "pass" if alive else "fail",
+            "last_error": state.get("last_error"),
+            "last_error_at": state.get("last_error_at"),
+        }
     # RabbitMQ connection
     try:
         rmq_ok = rmq._connection and rmq._connection.is_open
@@ -450,20 +538,31 @@ async def health_check():
 
 
 @app.websocket("/ws/signals")
-async def websocket_signals(websocket: WebSocket, token: str = Query(None)):
-    """WebSocket信号推送端点：token 解析出真实用户，实时推送偏好按用户生效"""
-    try:
-        if not token:
-            raise AuthError("缺少 token")
-        user = get_current_user(f"Bearer {token}")
-    except AuthError as e:
-        logger.warning(f"WebSocket 鉴权失败: {e}")
-        await websocket.close(code=1008)
-        return
+async def websocket_signals(websocket: WebSocket):
+    """WebSocket信号推送端点。
 
-    user_id = str(user.user_id)
-    await ws_manager.connect(websocket, user_id)
+    H9：token 不放在 URL（会进访问日志/代理日志），改为连接后首帧发送
+    {"type":"auth","token":"..."} 认证；认证通过前不订阅、不接收业务消息。
+    """
+    await websocket.accept()
+    user_id: str | None = None
     try:
+        # 首帧必须在 10 秒内完成认证，超时直接拒绝
+        first = await asyncio.wait_for(websocket.receive_text(), timeout=10)
+        msg = json.loads(first)
+        if msg.get("type") != "auth" or not msg.get("token"):
+            await websocket.close(code=1008)
+            return
+        try:
+            user = get_current_user(f"Bearer {msg['token']}")
+        except AuthError as e:
+            logger.warning(f"WebSocket 鉴权失败: {e}")
+            await websocket.close(code=1008)
+            return
+        user_id = str(user.user_id)
+        ws_manager.accept_authenticated(websocket, user_id)
+        await websocket.send_json({"type": "authenticated", "user_id": user_id})
+
         while True:
             data = await websocket.receive_text()
             msg = json.loads(data)
@@ -472,41 +571,62 @@ async def websocket_signals(websocket: WebSocket, token: str = Query(None)):
             if msg_type == "subscribe":
                 strategy_type = msg.get("strategy_type", "")
                 if strategy_type:
-                    ws_manager.subscribe(user_id, strategy_type)
+                    ws_manager.subscribe(user_id, strategy_type, websocket)
                     await websocket.send_json({"type": "subscribed", "strategy_type": strategy_type})
 
             elif msg_type == "unsubscribe":
                 strategy_type = msg.get("strategy_type", "")
                 if strategy_type:
-                    ws_manager.unsubscribe(user_id, strategy_type)
+                    ws_manager.unsubscribe(user_id, strategy_type, websocket)
                     await websocket.send_json({"type": "unsubscribed", "strategy_type": strategy_type})
 
             elif msg_type == "ping":
                 await websocket.send_json({"type": "pong", "timestamp": datetime.now().isoformat()})
 
+    except asyncio.TimeoutError:
+        logger.warning("WebSocket 认证超时(10s)，关闭连接")
+        await websocket.close(code=1008)
     except WebSocketDisconnect:
-        ws_manager.disconnect(user_id)
+        pass
+    finally:
+        if user_id:
+            await ws_manager.disconnect(user_id, websocket)
 
 
 # ==================== 推送通道配置 API ====================
 
+def _mask_secret(value: str) -> str:
+    """敏感字段掩码：仅保留末 4 位，空值原样返回"""
+    if not value:
+        return ""
+    return ("*" * max(0, len(value) - 4)) + value[-4:]
+
+
+def _masked_webhook(url: str) -> str:
+    """webhook 掩码：保留协议+主机+末 4 位，不泄露完整 token"""
+    if not url:
+        return ""
+    try:
+        from urllib.parse import urlparse
+        p = urlparse(url)
+        tail = url[-4:] if len(url) > 12 else ""
+        return f"{p.scheme}://{p.netloc}/...{tail}" if p.netloc else _mask_secret(url)
+    except Exception:
+        return _mask_secret(url)
+
+
 @app.get("/signals/notify/config")
 async def get_notify_config(authorization: str | None = Header(None, alias="Authorization")):
-    """获取当前用户的推送通道配置"""
+    """获取当前用户的推送通道配置（敏感字段掩码，不返回明文）"""
     user = _require_user(authorization)
     config = _load_notify_config(user.user_id)
-    # 隐藏 webhook_url 的敏感部分
     masked_config = {}
     for channel, cfg in config.items():
         masked_cfg = {**cfg}
-        if cfg.get("webhook_url"):
-            url = cfg["webhook_url"]
-            if len(url) > 45:
-                masked_cfg["webhook_url_display"] = url[:30] + "..." + url[-10:]
-            else:
-                masked_cfg["webhook_url_display"] = url[:15] + "..."
-        else:
-            masked_cfg["webhook_url_display"] = ""
+        if masked_cfg.get("webhook_url"):
+            masked_cfg["webhook_url"] = _masked_webhook(masked_cfg["webhook_url"])
+        if masked_cfg.get("secret"):
+            masked_cfg["secret"] = _mask_secret(masked_cfg["secret"])
         masked_config[channel] = masked_cfg
     return {"code": 200, "data": masked_config}
 
@@ -515,17 +635,30 @@ async def get_notify_config(authorization: str | None = Header(None, alias="Auth
 async def update_notify_config(config_body: dict, authorization: str | None = Header(None, alias="Authorization")):
     """更新当前用户的推送通道配置"""
     user = _require_user(authorization)
+    from shared import UnsafeURLError, validate_outbound_url
     try:
         current = _load_notify_config(user.user_id)
         for channel in ["dingtalk", "wecom"]:
             if channel in config_body:
                 for key, value in config_body[channel].items():
-                    if key in current[channel]:
-                        current[channel][key] = value
+                    if key not in current[channel]:
+                        continue
+                    # 掩码占位值不覆盖真实凭据（前端回显的是掩码）
+                    if key == "webhook_url" and isinstance(value, str) and "..." in value:
+                        continue
+                    if key == "secret" and isinstance(value, str) and value.startswith("*"):
+                        continue
+                    if key == "webhook_url" and value:
+                        # SSRF 根本防护：钉钉/企微官方域名；allow_hosts 供私有化部署显式放行
+                        allowed = ("oapi.dingtalk.com", "qyapi.weixin.qq.com")
+                        validate_outbound_url(str(value), allow_hosts=allowed)
+                    current[channel][key] = value
 
         _save_notify_config_to_redis(user.user_id, current)
 
         return {"code": 200, "message": "推送通道配置已更新", "data": current}
+    except UnsafeURLError as e:
+        raise HTTPException(status_code=400, detail=f"不安全的 Webhook 地址: {e}")
     except Exception as e:
         logger.error(f"更新推送通道配置失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -598,9 +731,24 @@ async def get_today_signals(
     authorization: str | None = Header(None, alias="Authorization"),
     x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
 ):
-    """获取当前账号的今日信号（REST接口）"""
+    """获取当前账号的今日信号（PG 长期历史优先，Redis 仅作当日热缓存）"""
+    from shared import signal_store
+
     user_id = _resolve_user_id(authorization, x_internal_token)
     today = datetime.now().strftime("%Y-%m-%d")
+    pg_rows = signal_store.query_signals(
+        settings, user_id, strategy_type, today, today,
+    )
+    if pg_rows:
+        return {"code": 200, "data": [
+            {
+                "signal_date": r["signal_date"], "strategy_type": r["strategy_type"],
+                "sector_code": r["sector_code"], "sector_name": r["sector_name"],
+                "direction": r["direction"], "position_ratio": r["position_ratio"],
+                "score": r["score"], "reason": r["reason"],
+            }
+            for r in pg_rows
+        ]}
     cached = redis_mgr.get(_signal_cache_key(user_id, strategy_type, today))
     if cached:
         return {"code": 200, "data": json.loads(cached)}
@@ -615,45 +763,77 @@ async def get_signal_history(
     authorization: str | None = Header(None, alias="Authorization"),
     x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
 ):
-    """获取当前账号的历史信号"""
-    from datetime import timedelta
+    """获取当前账号的历史信号（PG 长期历史，Redis 仅补未落库日期）"""
+    from shared import signal_store
+
     user_id = _resolve_user_id(authorization, x_internal_token)
-    signals = []
+    pg_rows = signal_store.query_signals(
+        settings, user_id, strategy_type, start_date, end_date,
+    )
+    signals = [
+        {
+            "signal_date": r["signal_date"], "strategy_type": r["strategy_type"],
+            "sector_code": r["sector_code"], "sector_name": r["sector_name"],
+            "direction": r["direction"], "position_ratio": r["position_ratio"],
+            "score": r["score"], "reason": r["reason"],
+        }
+        for r in pg_rows
+    ]
+    pg_dates = {r["signal_date"] for r in pg_rows}
+    from datetime import timedelta
     current = datetime.strptime(start_date, "%Y-%m-%d")
     end = datetime.strptime(end_date, "%Y-%m-%d")
     while current <= end:
         date_str = current.strftime("%Y-%m-%d")
-        cached = redis_mgr.get(_signal_cache_key(user_id, strategy_type, date_str))
-        if cached:
-            signals.extend(json.loads(cached))
+        if date_str not in pg_dates:
+            cached = redis_mgr.get(_signal_cache_key(user_id, strategy_type, date_str))
+            if cached:
+                signals.extend(json.loads(cached))
         current += timedelta(days=1)
+    signals.sort(key=lambda r: (r.get("signal_date", ""), r.get("sector_code", "")))
     return {"code": 200, "data": signals}
 
 
 @app.get("/signals/calendar")
-async def get_signal_calendar(strategy_type: str, month: str):
-    """获取信号日历数据
+async def get_signal_calendar(
+    strategy_type: str,
+    month: str,
+    authorization: str | None = Header(None, alias="Authorization"),
+    x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
+):
+    """获取当前账号的信号日历数据（PG 长期历史优先，Redis 补齐未落库日期）
 
-    除真实信号外，还需为"已计算但空仓"的日期输出空仓标记
-    （direction=EMPTY / is_empty_position=True），供前端日历用独立颜色区分
-    "空仓"与"未计算/无数据"。
-
-    注意：已计算但空仓的日期，信号缓存是空列表 "[]"（键存在）而非不存在，
-    因此不能用 `if cached:` 判断"是否有信号"，否则空仓标记会被短路而永远不输出。
+    与策略服务 /signals/calendar 共用 shared.signal_store，返回结构保持一致：
+    真实信号 + EMPTY/HELD 状态标记，账号由 JWT 或内部凭证确定。
     """
     import calendar
     from datetime import timedelta
+    from shared import signal_store
 
+    user_id = _resolve_user_id(authorization, x_internal_token)
     year, m = month.split("-")
     last_day = calendar.monthrange(int(year), int(m))[1]
+    start_date = f"{month}-01"
+    end_date = f"{month}-{last_day:02d}"
+
+    pg_signals = signal_store.query_signals(
+        settings, user_id, strategy_type, start_date, end_date,
+    )
+    pg_statuses = signal_store.query_daily_status(
+        settings, user_id, strategy_type, start_date, end_date,
+    )
+    records_by_date = signal_store.build_day_records(pg_statuses, pg_signals)
 
     signals: list = []
     current = datetime(int(year), int(m), 1)
     for _ in range(last_day):
         date_str = current.strftime("%Y-%m-%d")
         current += timedelta(days=1)
+        if date_str in records_by_date:
+            signals.extend(records_by_date[date_str])
+            continue
 
-        key = f"signals:{strategy_type}:{date_str}"
+        key = _signal_cache_key(user_id, strategy_type, date_str)
         cached = redis_mgr.get(key)
         day_signals: list = []
         if cached:
@@ -668,29 +848,31 @@ async def get_signal_calendar(strategy_type: str, month: str):
             continue
 
         raw_status = redis_mgr.get(f"{key}:status")
-        if cached is None and not raw_status:
-            # 既无信号缓存也无状态缓存 → 未计算/无数据，不输出标记
+        if not raw_status:
             continue
-
-        status = {}
-        if raw_status:
-            try:
-                status = json.loads(raw_status) or {}
-            except (json.JSONDecodeError, TypeError):
-                status = {}
-        if status.get("position_status", "EMPTY") != "EMPTY":
+        try:
+            status = json.loads(raw_status) or {}
+        except (json.JSONDecodeError, TypeError):
+            logger.warning(f"信号状态解析失败，跳过标记: {key}:status")
             continue
-
+        pos_status = status.get("position_status")
+        if pos_status not in ("EMPTY", "HOLD"):
+            continue
+        is_empty = pos_status == "EMPTY"
         signals.append({
             "signal_date": date_str,
             "strategy_type": strategy_type,
             "sector_code": "",
-            "sector_name": "空仓",
-            "direction": "EMPTY",
+            "sector_name": "空仓" if is_empty else "持仓不变",
+            "direction": "EMPTY" if is_empty else "HELD",
             "position_ratio": 0.0,
             "score": 0.0,
-            "reason": status.get("empty_reason") or "当日空仓，无持仓信号",
-            "is_empty_position": True,
+            "reason": (
+                (status.get("empty_reason") or "当日空仓，无持仓信号")
+                if is_empty else "当日无新信号，维持现有持仓"
+            ),
+            "is_empty_position": is_empty,
+            "is_held_position": not is_empty,
             "market_regime": status.get("market_regime", ""),
         })
     return {"code": 200, "data": signals}

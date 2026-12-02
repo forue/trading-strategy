@@ -9,6 +9,13 @@ class Settings(BaseSettings):
     redis_password: str = ""
     redis_db: int = 1
 
+    # PostgreSQL：长期信号历史（Redis TTL 7 天过期后仍可复盘）
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "rotation"
+    postgres_user: str = "rotation"
+    postgres_password: str = ""
+
     # 与 auth 服务共用的 JWT 密钥，用于本地验签识别当前用户（推送配置按用户隔离）
     jwt_secret: str = ""
 

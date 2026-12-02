@@ -289,18 +289,32 @@ class NotifyChannelManager:
         self.wecom = WeComChannel(webhook_url="", enabled=False)
 
     def load_config(self, config: dict):
-        """从配置字典加载推送通道配置"""
+        """从配置字典加载推送通道配置（出站 URL 兜底校验，防历史脏数据）"""
+        from shared import UnsafeURLError, validate_outbound_url
+        allowed = ("oapi.dingtalk.com", "qyapi.weixin.qq.com")
+
+        def _safe_url(url: str) -> str:
+            if not url:
+                return ""
+            try:
+                return validate_outbound_url(url, allow_hosts=allowed)
+            except UnsafeURLError:
+                logger.warning(f"推送通道 webhook 地址不安全，已禁用该通道: {url[:40]}...")
+                return ""
+
         dt_cfg = config.get("dingtalk", {})
+        dt_url = _safe_url(dt_cfg.get("webhook_url", ""))
         self.dingtalk = DingTalkChannel(
-            webhook_url=dt_cfg.get("webhook_url", ""),
+            webhook_url=dt_url,
             secret=dt_cfg.get("secret", ""),
-            enabled=dt_cfg.get("enabled", False),
+            enabled=bool(dt_cfg.get("enabled", False) and dt_url),
         )
 
         wecom_cfg = config.get("wecom", {})
+        wc_url = _safe_url(wecom_cfg.get("webhook_url", ""))
         self.wecom = WeComChannel(
-            webhook_url=wecom_cfg.get("webhook_url", ""),
-            enabled=wecom_cfg.get("enabled", False),
+            webhook_url=wc_url,
+            enabled=bool(wecom_cfg.get("enabled", False) and wc_url),
         )
 
         logger.info(f"推送通道配置已加载: 钉钉={'启用' if self.dingtalk.enabled else '禁用'}, 企业微信={'启用' if self.wecom.enabled else '禁用'}")
