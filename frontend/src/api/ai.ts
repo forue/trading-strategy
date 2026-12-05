@@ -176,6 +176,7 @@ export const aiApi = {
     return request.get(`/ai/conversations/${convId}/export`, {
       params: { fmt },
       responseType: 'text',
+      'X-Raw-Response': true,
     } as any)
   },
 }

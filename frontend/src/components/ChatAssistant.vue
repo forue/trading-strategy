@@ -157,10 +157,25 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import MarkdownIt from 'markdown-it'
 import { aiApi } from '@/api/ai'
 import { useAiStore, AI_CHAT_STATE_KEY } from '@/stores/ai'
+import { useBreakpoint } from '@/composables/useBreakpoint'
 import type { Conversation, ChatMessage, ProviderConfig } from '@/api/ai'
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 const aiStore = useAiStore()
+const bp = useBreakpoint()
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  // 移动端立即 revoke 会取消下载，延迟释放
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
 
 interface QuickAction { icon: string; text: string; command: string }
 
@@ -505,10 +520,17 @@ async function handleConvAction(command: string) {
 }
 
 async function shareAsImage() {
+  const el = messagesRef.value
+  if (!el) return
+  type Saved = { el: HTMLElement; style: string }
+  const saved: Saved[] = []
+  const save = (e: HTMLElement) => saved.push({ el: e, style: e.style.cssText })
+  let header: HTMLDivElement | null = null
+  let spacer: HTMLDivElement | null = null
+  let footer: HTMLDivElement | null = null
+
   try {
     const { default: html2canvas } = await import('html2canvas')
-    const el = messagesRef.value
-    if (!el) return
 
     // 查找背景色
     let bgTarget: HTMLElement | null = el
@@ -528,43 +550,39 @@ async function shareAsImage() {
     const fStrong = isDark ? 'rgb(180,180,180)' : '#888'
     const fHint = isDark ? 'rgb(120,120,120)' : '#bbb'
 
-    // 找到 flex 父容器和兄弟元素
     let flexParent: HTMLElement | null = el
     while (flexParent && !flexParent.classList.contains('chat-assistant')) {
       flexParent = flexParent.parentElement
     }
 
-    // 保存所有需要修改的元素的原始样式
-    type Saved = { el: HTMLElement; style: string }
-    const saved: Saved[] = []
-    const save = (e: HTMLElement) => saved.push({ el: e, style: e.style.cssText })
+    // 消息内部的滚动区（思考过程 / 工具结果 / 代码块）也要展开，否则截图里被截断
+    const scrollers = Array.from(el.querySelectorAll<HTMLElement>('*')).filter(e => {
+      const s = getComputedStyle(e)
+      return /(auto|scroll)/.test(s.overflowY) || /(auto|scroll)/.test(s.overflowX)
+    })
 
     save(el)
+    scrollers.forEach(save)
     if (flexParent) {
       save(flexParent)
-      // 隐藏 toolbar 和 model-bar（不截入分享图）
       for (const child of Array.from(flexParent.children)) {
         if (child !== el) save(child as HTMLElement)
       }
     }
 
-    // 1) 解除 flex 父容器约束
+    // 1) 解除 flex 与内部滚动约束
     if (flexParent) {
       flexParent.style.cssText += 'display:block !important;height:auto !important;min-height:0 !important;'
-      // 隐藏 toolbar / model-bar
       for (const child of Array.from(flexParent.children)) {
-        if (child !== el) {
-          (child as HTMLElement).style.cssText += 'display:none !important;'
-        }
+        if (child !== el) (child as HTMLElement).style.cssText += 'display:none !important;'
       }
     }
-
-    // 2) 展开消息容器（左右保留边距，上下取消避免多余留白）
     el.scrollTop = 0
     el.style.cssText += 'flex:none !important;overflow:visible !important;height:auto !important;padding:0 16px !important;'
+    scrollers.forEach(e => { e.style.cssText += 'overflow:visible !important;max-height:none !important;' })
 
-    // 3) 注入 header（顶部）+ spacer + footer（底部）
-    const header = document.createElement('div')
+    // 2) 注入 header / spacer / footer
+    header = document.createElement('div')
     header.style.cssText = 'display:flex;align-items:center;gap:12px;margin:0 -16px;padding:20px 24px 16px;border-bottom:1px solid rgba(255,255,255,0.1);background:linear-gradient(135deg,#1a1a2e 0%,#16213e 50%,#0f3460 100%);'
     header.innerHTML = `
       <img src="/brand/rs-mark.svg" width="36" height="36" alt="轮动策略" style="flex-shrink:0;" />
@@ -573,10 +591,10 @@ async function shareAsImage() {
         <div style="font-size:11px;color:rgba(255,255,255,0.55);margin-top:2px;">A股板块轮动量化分析平台</div>
       </div>`
 
-    const spacer = document.createElement('div')
+    spacer = document.createElement('div')
     spacer.style.height = '16px'
 
-    const footer = document.createElement('div')
+    footer = document.createElement('div')
     footer.style.cssText = `margin:0 -16px;padding:14px 24px 16px;border-top:1px solid ${fBorder};background:${fb};font-size:11px;color:${fText};line-height:1.6;`
     footer.innerHTML = `
       <div style="color:${fHint};font-size:10px;margin-bottom:4px;">&#9888; 风险提示</div>
@@ -586,58 +604,53 @@ async function shareAsImage() {
     header.after(spacer)
     el.appendChild(footer)
 
-    // 等两帧让浏览器完成布局
-    await new Promise(r => requestAnimationFrame(r))
-    await new Promise(r => requestAnimationFrame(r))
+    // 3) 等图片和字体就绪，避免移动端截出空白 logo
+    await Promise.all([
+      ...(document.fonts ? [document.fonts.ready] : []),
+      ...Array.from(el.querySelectorAll('img')).map(img =>
+        img.complete ? Promise.resolve() : new Promise<void>(r => { img.onload = () => r(); img.onerror = () => r() })
+      ),
+    ])
 
-    // 4) 截取 .chat-messages（含 header + 全部消息 + footer）
+    // 4) 截取；移动端降低 scale 以免超出 canvas 面积上限
     const canvas = await html2canvas(el, {
-      scale: 2,
+      scale: bp.isMobile ? 1.5 : 2,
       useCORS: true,
       backgroundColor: bgColor,
     })
+    const blob = await new Promise<Blob | null>(r => canvas.toBlob(r, 'image/png'))
+    if (!blob) throw new Error('浏览器未能生成图片')
 
-    // 5) 清理临时元素
-    header.remove()
-    spacer.remove()
-    footer.remove()
-
-    // 6) 还原所有元素的原始样式
-    for (const s of saved) {
-      s.el.style.cssText = s.style
-    }
-
-    canvas.toBlob(async (blob) => {
-      if (!blob) return
+    // 5) 移动端直接下载：剪贴板 API 在 HTTP/移动浏览器不可用，且异步后已丢失用户手势
+    if (!bp.isMobile && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
       try {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         ElMessage.success('已复制到剪贴板')
-      } catch {
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `chat_${currentConvId.value.slice(-8)}.png`
-        a.click()
-        URL.revokeObjectURL(url)
-        ElMessage.success('图片已下载')
-      }
-    })
-  } catch { ElMessage.error('生成图片失败') }
+        return
+      } catch { /* 退回下载 */ }
+    }
+    downloadBlob(blob, `chat_${currentConvId.value.slice(-8)}.png`)
+    ElMessage.success('图片已下载')
+  } catch (e) {
+    ElMessage.error(`生成图片失败：${(e as Error)?.message || '未知错误'}`)
+  } finally {
+    header?.remove()
+    spacer?.remove()
+    footer?.remove()
+    for (const s of saved) s.el.style.cssText = s.style
+  }
 }
 
 async function exportChat() {
   try {
     const content = await aiApi.exportConversation(currentConvId.value, 'markdown')
+    if (typeof content !== 'string') throw new Error('导出内容格式异常')
     const conv = conversations.value.find(c => c.id === currentConvId.value)
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${conv?.title || '对话'}.md`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadBlob(new Blob([content], { type: 'text/markdown;charset=utf-8' }), `${conv?.title || '对话'}.md`)
     ElMessage.success('导出成功')
-  } catch { ElMessage.error('导出失败') }
+  } catch (e) {
+    ElMessage.error(`导出失败：${(e as Error)?.message || '未知错误'}`)
+  }
 }
 
 async function deleteChat() {
@@ -700,6 +713,12 @@ async function scrollToBottom() {
 
     .message {
       display: flex; gap: 10px; margin-bottom: 16px;
+      /* AI 头像放回复内容上方，不再占据左侧固定列，回复区可占满宽度 */
+      &.assistant {
+        flex-direction: column; align-items: stretch; gap: 6px;
+        .avatar { width: 24px; height: 24px; font-size: 12px; }
+        .content { width: 100%; max-width: 100%; align-items: stretch; }
+      }
       &.user {
         flex-direction: row-reverse;
         .avatar { background: var(--accent-primary); color: var(--text-inverse); }
@@ -819,7 +838,8 @@ async function scrollToBottom() {
 
 @media (max-width: 480px) {
   .content { max-width: 90% !important; }
-  .toolbar { flex-wrap: wrap; gap: 4px; }
+  .content.assistant { width: 100%; max-width: 100% !important; }
+  .chat-toolbar { flex-wrap: wrap; gap: 4px; }
 }
 
 @keyframes typing {

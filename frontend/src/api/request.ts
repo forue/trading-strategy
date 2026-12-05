@@ -35,12 +35,13 @@ request.interceptors.request.use(
 // 响应拦截器 - 统一错误处理
 request.interceptors.response.use(
   (response) => {
+    // 必须在解包前判断：纯文本响应没有 code/data 字段，先解包会直接判为失败
+    // 需要读取 data 之外的元信息（如 position_status）时，请求可声明 X-Raw-Response
+    if ((response.config as any)?.['X-Raw-Response']) {
+      return response.data
+    }
     const { code, message, data } = response.data
     if (code === 200 || code === 0) {
-      // 需要读取 data 之外的元信息（如 position_status）时，请求可声明 X-Raw-Response
-      if ((response.config as any)?.['X-Raw-Response']) {
-        return response.data
-      }
       return data
     }
     if (!response.config?.headers?.['X-Silent']) {

@@ -82,7 +82,7 @@
       flex-wrap: wrap;
       align-items: center !important;
       justify-content: space-between;
-      gap: 6px;
+      gap: var(--ctrl-gap);
       margin-bottom: var(--m-pad);
       padding-bottom: 6px;
     }
@@ -301,7 +301,9 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    height: var(--m-seg-h);
+    /* index.scss 的 .card-header/.filter-row 把分段选择器压到 S 档 24px，
+       移动端必须强制回 --m-seg-h(32)，与同文件高度收敛同理用 !important。 */
+    height: var(--m-seg-h) !important;
     padding: 0 var(--m-seg-pad-x);
     font-size: var(--m-seg-fs);
     line-height: 1;
@@ -315,7 +317,21 @@
   .el-radio-group.fill > .el-radio-button > .el-radio-button__inner { width: 100%; }
 
   .el-checkbox__label { font-size: var(--m-fs-body); }
-  .el-checkbox { height: 26px; }
+  .el-checkbox { height: 32px; }
+  /* 视觉方块保持 14px，但命中区必须满足 WCAG 2.5.8 的 24×24；
+     用伪元素向外扩展可点范围，不影响 checkbox 的勾选动画与布局。 */
+  .el-checkbox__input {
+    position: relative;
+    &::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 24px;
+      height: 24px;
+      transform: translate(-50%, -50%);
+    }
+  }
 
   /* 标签页：横向滚动而不是挤压换行 */
   .el-tabs__header { margin-bottom: var(--m-gap); }
@@ -382,6 +398,8 @@
   .el-message-box__title { font-size: 13px; }
   .el-message-box__message { font-size: var(--m-fs-body); }
 
+  /* 抽屉在手机上必须占满宽度：固定 px 或 80% 都会溢出/留黑边并挤压内容 */
+  .el-drawer { width: 100% !important; }
   .el-drawer__header { margin-bottom: 0; padding: 10px 12px; font-size: 13px; }
   .el-drawer__body { padding: 10px; }
 
