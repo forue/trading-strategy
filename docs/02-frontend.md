@@ -314,13 +314,59 @@ CSS 工具类：`.disabled-text`（置灰文本）、`.col-disabled`（表格列
 
 **任何前端改动必须先对照 `CLAUDE.md` User Rules 与视觉稿 `design-preview.html` (v7)，禁止回退到旧的「220px 深色侧栏 + 卡片网格」模式，也不要回到 v5 无边框方案（真实界面反馈看不清边界、分不清主次）。**
 
-- **导航**：桌面默认 200px 带文字侧栏（`.sidebar`，11 项按业务域分组），可折叠为 60px 图标轨；移动端 56px 底部标签栏（`.bottom-tabs`，5 个主入口 + 「更多」抽屉含全部 11 项）。**严禁以简化为由删减导航项**
+- **导航**：桌面默认 200px 带文字侧栏（`.sidebar`，按业务域分组），可折叠为 60px 图标轨；移动端 56px 底部标签栏（`.bottom-tabs`，按业务域聚合为 5 组）+ 当前标签子导航（`.mobile-sub-nav`，同组页面切换）+ 右上角账号下拉（系统/账号类功能），**不设「更多」抽屉**。全部导航项必须可达，**严禁以简化为由删减导航项**
 - **顶栏**：取消独立 header，改用 `.page-context` 上下文行（页面标题 + 全局策略 + 紧凑图标），与页面同底色
 - **内容区**：轻量卡片 —— 白底 + 1px 边框 + 6px 圆角 + 24px 内边距 + 24px 区块间距，**无阴影**；卡片标题带 2px 主色短条区分主次，标题下方 1px 分隔线
 - **KPI**：`.stat-grid` + `.stat-card` 为同规格轻量卡片，28px 等宽数字，无彩色图标块
 - **AI 面板**：`.ai-sidebar` 桌面 640px 浮层、移动 100vw 全屏；是唯一保留阴影的区域。宽度不可压缩（曾由 640px 误改为 400px，导致图表显示不完整）
 - **动效**：只动 `transform` / `opacity` / 颜色，时长只用 120ms / 200ms 两档，细则见 6.7
 - **兼容别名**：旧令牌已映射到新令牌，未改造页面仍可运行，但新代码必须使用新令牌
+
+#### 6.6.1 移动端扁平导航（≤768px）
+
+**层级上限两层**：底部标签栏（第 1 层，按业务域聚合）→ 当前标签的子导航（第 2 层，同组页面切换）。取消原「更多」抽屉（`el-drawer`）与工作台快捷区，避免导航型浮层和重复入口；页面内的 `el-dialog` 仅用于业务详情，不承担导航职责。
+
+| 优先级 | 功能 | 路由 | 位置 / 入口 | 点击次数 |
+|--------|------|------|-------------|----------|
+| P0 | 工作台（仪表盘） | `/` | 底部标签栏·工作台 | 1 |
+| P0 | 交易信号 | `/signals` | 底部标签栏·信号 | 1 |
+| P0 | 资金管理 | `/fund` | 底部标签栏·资金 | 1 |
+| P0 | 策略管理 | `/strategy` | 底部标签栏·策略 → 子导航·策略 | 2 |
+| P0 | 策略工坊 | `/strategy-workshop` | 底部标签栏·策略 → 子导航·工坊 | 2 |
+| P0 | 策略复盘 | `/review` | 底部标签栏·分析 → 子导航·复盘 | 2 |
+| P1 | 因子分析 | `/factor-analysis` | 底部标签栏·分析 → 子导航·因子 | 2 |
+| P1 | 板块因子排名 | `/factor-ranking` | 底部标签栏·分析 → 子导航·排名 | 2 |
+| P1 | 数据回放 | `/data-replay` | 底部标签栏·分析 → 子导航·回放 | 2 |
+| P1 | 盘感训练 | `/stock-sense` | 底部标签栏·分析 → 子导航·盘感 | 2 |
+| P1 | AI 投研助手 | 浮层（非路由） | 上下文行 AI 图标（全局唯一入口） | 1 |
+| P2 | 系统监控 | `/monitor` | 右上角账号下拉 → 系统监控（仅管理员） | 2 |
+| P2 | 系统设置 | `/settings` | 右上角账号下拉 → 系统设置 | 2 |
+| P2 | 账号管理 | `/admin/users` | 右上角账号下拉 → 账号管理（仅管理员） | 2 |
+| P2 | 页面权限 | `/admin/permissions` | 右上角账号下拉 → 页面权限（仅管理员） | 2 |
+| P2 | 高级功能配额 | `/admin/features` | 右上角账号下拉 → 高级功能（仅管理员） | 2 |
+
+底部标签分组（`MOBILE_TABS`）：
+- 工作台：`/`
+- 策略：`/strategy`、`/strategy-workshop`
+- 信号：`/signals`
+- 分析：`/review`、`/factor-analysis`、`/factor-ranking`、`/data-replay`、`/stock-sense`
+- 资金：`/fund`
+
+实现约束：
+- 标签的 `active` 由组内任一路由命中判定，跳转目标 `to` 取组内第一个有权限的页面；组内条目与账号下拉条目均来自 `allNavItems`，沿用 `permission.can()` 过滤，不硬编码权限判断。
+- `.mobile-sub-nav` 仅在组内页面数 > 1 时渲染，桌面隐藏，侧栏导航不变；≤768px 横向滚动，≤480px 使用 `--m-tap` / `--m-fs-body` 令牌。
+- 系统监控、系统设置与后台管理功能统一收进右上角账号下拉，不出现在底部标签与子导航中。
+- AI 助手只用顶部全局图标，不重复出现。
+- 移动端顶部快捷区 `.mobile-top-bar`（上下文行 + 子导航）放在 `.page-content` 内，随滚动自然滚出视野、回到顶部自动出现；滚动超过顶部区高度时显示 `.mobile-top-bar-handle` 箭头，贴右侧边缘（44×28，圆角在左），点击平滑滚回顶部。桌面端 `position: sticky` 常驻。路由切换时重置滚动位置。
+- 收起/展开由滚动本身驱动，**不得改变滚动容器几何**：不再对 `.page-content` 施加 `transform` 或切换 `margin-bottom`，否则仅轻微溢出的页面（如缓存管理页）会在滚动时反复钳制位置，导致底部按钮无法滚到可见区。箭头显隐只动 `transform` 与 `opacity`，时长 `--dur-base`、缓动 `--ease`，`prefers-reduced-motion` 全局降级。
+- **浮层约束**：页面内 `el-dialog` / `el-drawer` 统一声明 `append-to-body`，挂到 body 避免被滚动容器裁剪。新增浮层时按此规则执行。
+- 原抽屉里的全部功能均已归入标签分组或账号下拉，无功能缺失。
+
+#### 6.6.2 AI 助手消息布局与导出
+
+- AI 回复（`.message.assistant`）改为纵向排列：头像（24px）在回复内容上方左对齐，`.content` 占满 100% 宽度；用户消息仍保持头像在右的 `row-reverse`。移动端不得用 `max-width:90%` 限制 AI 回复区。
+- 导出 Markdown：后端 `/api/ai/conversations/{id}/export` 返回裸文本，前端必须在请求上声明 `X-Raw-Response`，且 `request.ts` 的解包判断要放在 `{code,data}` 解构之前，否则会被误判为请求失败。
+- 分享图片：`html2canvas` 前展开消息内部滚动区并等待图片/字体就绪；移动端 `scale` 降到 1.5 且直接下载（不走剪贴板），Blob URL 延迟 30 秒释放；截图失败时必须在 `finally` 中还原全部临时样式与注入节点。
 
 ### 6.7 动效规范（强制）
 
@@ -344,7 +390,7 @@ CSS 工具类：`.disabled-text`（置灰文本）、`.col-disabled`（表格列
 | 绘制 | `background-color`、`color`、`border-color` | 按钮、链接、输入框的悬停反馈 |
 | 布局（例外，需注明） | `width` / `min-width` | 仅限侧栏 200↔60 折叠这一处 |
 
-其余属性不动，尤其 `height`、`margin`、`padding`、`top`/`left`，以及 `all`。
+其余属性不动，尤其 `height`、`padding`、`top`/`left`，以及 `all`。
 
 #### 6.7.3 只有两档过渡
 
@@ -416,7 +462,7 @@ Get-ChildItem -Recurse -Include *.vue,*.scss | Select-String -Pattern 'transitio
 - **`el-date-editor--daterange`**：≤480px 宽度 100%，内部两个输入各占 40%
 - **`.el-date-range-picker` 弹出层**：≤480px 两个日历面板纵向堆叠
 - **`.page-card .card-header`**：≤480px 标题和操作区纵向堆叠
-- **`.sidebar` / `.bottom-tabs`**：桌面默认 200px 带文字侧栏，可折叠为 60px 图标轨；≤768px 隐藏，由 56px 底部标签栏替代（含安全区适配）
+- **`.sidebar` / `.bottom-tabs`**：桌面默认 200px 带文字侧栏，可折叠为 60px 图标轨；≤768px 隐藏，由 56px 底部标签栏替代（含安全区适配），当前标签有同组页面时额外渲染 `.mobile-sub-nav` 子导航，详见 6.6.1
 - **`.ai-sidebar`**：桌面 640px 浮层；≤768px 全屏，遮罩保留
 - **`.el-row` 栅格间距**：≤768px 减小到 8px，≤480px 减小到 4px
 
@@ -442,6 +488,7 @@ bp.labelCount(dataLength, minLabels)  // 返回总共显示几个标签
 
 > 这是移动端设计与实现的唯一依据。任何移动端样式改动必须先对照本规则，禁止凭感觉调整。
 > 目标：一屏内能看到足够信息，图表清晰可辨，K线可交互。
+> 导航层级与功能优先级见 6.6.1：移动端导航最多两层，不设「更多」抽屉，核心功能两次点击内可达。
 
 #### 7.5.1 字体（硬上限，不得超出）
 
@@ -471,12 +518,14 @@ bp.labelCount(dataLength, minLabels)  // 返回总共显示几个标签
 | 卡片内边距 | 10px（桌面 24px） |
 | 卡片之间间距 | 8px（桌面 24px） |
 | 表单项高度 | ≤ 56px，标签在上、控件全宽 |
-| 触控高度 | 所有可点区域 32px（`--m-tap`，与桌面同档）：按钮、下拉、输入框、周期/分段切换，不再有 30/26/36 多档；控件偏大时整屏没有主次，主次交给字重（主操作 600）与颜色 |
-| 触控目标下限 | 24×24（WCAG 2.5.8）：小号 `el-input-number` 默认 25×22，移动层已抬到 32px 高输入框，加减按钮 25×30 |
+| 触控高度 | 所有可点区域 32px（`--m-tap`，与桌面同档）：按钮、下拉、输入框、周期/分段切换，不再有 30/26/36 多档；控件偏大时整屏没有主次，主次交给字重（主操作 600）与颜色。登录页同样遵守：`Login.vue` 的 form/button 不得写 `size="large"`，按钮不得内联 `height:44px`，否则实测 40/44px 混排 |
+| 触控目标下限 | 24×24（WCAG 2.5.8）：小号 `el-input-number` 默认 25×22，移动层已抬到 32px 高输入框，加减按钮 25×30；`el-checkbox` 视觉方块保持 14px，但 `mobile.scss` 用 `.el-checkbox__input::after` 把命中区扩到 24×24，且 `.el-checkbox` 整行高 32px |
+| 分段选择器高度 | `.el-radio-button__inner` 统一 `--m-seg-h`(32px) 且带 `!important`：`index.scss` 的 `.card-header/.filter-row` 会把 S 档 24px 反压回来，不带 `!important` 时仪表盘/页面权限实测仍是 24px |
 | 表单项之间间距 | 8-10px |
 | 统计卡片 | 2 列，数值 18px |
 | 一屏信息密度 | 844px 高的屏幕至少可见 6 个表单控件 / 2 个卡片 |
-| 弹层抽屉 | 宽 `calc(100vw - 16px)`，内部 padding 8-10px，内容单列 |
+| 弹层抽屉 | 宽 `100vw`（`mobile.scss` 强制 `width: 100% !important`，覆盖组件固定 px / 80% 的 `size`），内部 padding 8-10px，内容单列 |
+| 策略三卡片 | ≤768px 由网格改为横向吸附滑动（`.strategy-cards`），卡片宽 `calc(100vw - 64px)` 露出下一张边缘，配点击切换的页码点 |
 
 - 表单严禁两个控件并排挤在一行（除非是两个短按钮）
 - 长文本区（复盘说明、统计描述）必须单列展示，禁止"缩略图 + 窄文字列"造成文字竖排
@@ -737,7 +786,7 @@ const { sectors } = await settingsApi.getReplayHeatmap(parseInt(heatmapPeriod.va
 ### 8.7 导航与布局
 
 - **桌面端 (>768px)**：默认 200px 带文字侧栏 `.sidebar`，11 项按「工作台 / 策略与交易 / 复盘与分析 / 系统」分组；点击 logo 或折叠按钮收起为 60px 图标轨，图标带 `title`；无独立 header，标题与操作在 `.page-context` 上下文行
-- **平板/手机 (≤768px)**：侧栏隐藏，改用 56px 底部标签栏 `.bottom-tabs`（5 个主入口 + 「更多」抽屉含全部 11 项），适配 `safe-area-inset-bottom`
+- **平板/手机 (≤768px)**：侧栏隐藏，改用 56px 底部标签栏 `.bottom-tabs`（5 个业务域分组）+ 当前标签子导航 + 账号下拉，适配 `safe-area-inset-bottom`；不设「更多」抽屉
 - **AI 面板**：`.ai-sidebar` 桌面 640px 从右滑入 + 遮罩，移动端 100vw 全屏；Esc 关闭，焦点归还触发按钮
 
 **图标注册约定**：`allNavItems` 的 `icon` 是图标名字符串，模板用 `<component :is="item.icon" />` 动态渲染，因此**新增菜单项时必须同步在 `main.ts` 的 `icons` 对象中注册同名图标**，否则该菜单项图标渲染为空且不报错。
@@ -783,6 +832,7 @@ const { sectors } = await settingsApi.getReplayHeatmap(parseInt(heatmapPeriod.va
 | 纵向堆叠 | 移动端容器 `gap` / `margin-bottom: var(--ctrl-row-gap)`（8px）；桌面沿用 EP 的 18px。同一表单内只能有一个值，禁止 9/10/12px 随手值 |
 | 可压缩 | 控件 `min-width: 0`，单位后缀 `flex: 0 0 auto`，换行点才可预测 |
 | 例外 | `.context-actions` 在移动端允许 `nowrap` + 横向滚动，此时不得再叠加 `gap` 与 `margin` 两套间距 |
+| `.card-header` | 移动端改为 `flex-direction: column` 时仍必须用 `gap: var(--ctrl-gap)`（8px），页面 scoped 不得再写 `gap: 6px`；`/data-replay` `/factor-analysis` `/review` `/strategy` 曾写死 6px，已改回 token |
 
 实测结果（`/strategy` `/fund` `/signals`，1440/900/700/560/390 五档）：行首偏移 0、行间距 8px、`gap` 恒为 `8px/8px`。
 
@@ -796,7 +846,17 @@ const { sectors } = await settingsApi.getReplayHeatmap(parseInt(heatmapPeriod.va
 
 ### Dashboard (`views/Dashboard.vue`)
 
-- KPI：轻量卡片 4 列等宽数字，≤1024px 变 2 列，≤480px 变 1 列
+- 首页不放账户型 KPI（总资产/今日盈亏/累计收益率/活跃信号）：这类数据是资金页的职责，且首页 KPI 长期显示 `--` 无决策价值。2026-12-05 已移除 stat-grid 及配套 `fundApi.getAccountSummary()` 请求、`safeNum` 与 stats 赋值。首页只保留决策相关信息：板块资金流向热力图 → 今日策略信号 → 策略信号日历 → AI 分析/风险预警
+- **策略选择器全站唯一**：顶部 `MainLayout` 的全局选择器是唯一「当前策略」入口。Dashboard / Review 原有的卡头 el-select 已移除（仍读全局 `currentStrategy` 拉数据）；信号页的「全部」筛选、因子分析/回放/回测页的业务参数选择器语义不同，保留
+- **日历是首页中心点，点击就地联动、不弹框**：点击某日 → `selectedDate` 驱动「策略信号卡」显示该日信号（标题变为 `YYYY-MM-DD 策略信号`，每条打 `date-tag`，非本日必标日期），同时把 `getAnalysisHistory` 的历史快照通过 `AiAnalysisPanel` 的 `analysesOverride` prop 送给 AI 分析卡展示（不再调用 `analyzeSignal` 实时生成）；「返回今日」清除选中态。空仓/清仓/建仓/调仓/持仓稳定 5 种状态以 el-alert 就地提示。2026-12-05 移除了原 114 行信号详情弹框及其孤儿样式
+- **切换策略骨架屏**：`watch(currentStrategy)` 先 `strategySwitching=true` 并清选中日期，**四个区块全部用真正的骨架屏，禁止用 `v-loading` 遮罩转圈**。
+  - **视觉统一**：四区占位色/动画必须同源——信号卡与 AI 面板用 `el-skeleton`；热力图/日历用普通 div，但背景直接引用 EP 底层变量 `var(--el-fill-color)` / `var(--el-fill-color-darker)`，动画用 `@keyframes el-skeleton-loading` 1.4s，与 `el-skeleton` 逐像素一致。注意 `--el-skeleton-color` 只定义在 `.el-skeleton` 类上，普通 div 取不到，必须用底层变量
+  - **高度零跳变**：骨架高度必须严格等于真实内容高度。桌面加载后/骨架态实测：热力图 431/431、日历 431/431、信号 431/431、AI 357/357；移动端：热力图 331/331、日历 351/351、信号 114/115、AI 256/259。图表骨架块高度 = `--chart-h-lg`(桌面)/`--chart-h-md`(≤768)/280(日历 ≤480)；信号卡骨架 `min-height` 桌面 320、移动端 58；AI 面板 `.loading-state` min-height 桌面 220、移动 180。`el-skeleton-item` 内部行盒会产生 5~16px 偏差，图表骨架勿用它
+  - 请求用 `dashboardRequestSeq` 防旧响应覆盖，四个数据就绪后统一关闭。`heatmapLoading` 仅用于首次加载的 `v-loading`，切策略时用 `v-loading="heatmapLoading && !strategySwitching"` 抑制遮罩
+- **ETF 名称跳转 K线回放**：信号卡的 ETF 代号/名称是 `router-link`，点击跳 `/data-replay?mode=bySector&sector=<sector_code>&date=<信号日期>`；`DataReplay.init()` 读 query 自动切到「按板块回放」并选中板块。**日期窗口固定为「最近半年往前」= 今天-6个月 ~ 今天**，不以信号日居中（否则会出现未来时间）；`date` query 仅作信号日标记保留。历史信号（日历联动）无 `signal_date` 时用 `selectedDate` 兜底
+- **可点击 ETF 标签样式**：无下划线、无虚线 border，用淡色底 `var(--accent-primary-light)` + 圆角 4px + 末尾 `↗` 图标（默认 0.55 透明度，hover 时 1.0），过渡用 `var(--dur-fast) var(--ease)`，focus-visible 保留 2px 焦点环。跳转提示不要用下划线，避免和正文字重混在一起
+- **辅助提示文案**：「已选 YYYY-MM-DD，信号与 AI 分析已联动」「市场可能转弱，详见 AI 分析」等辅助文字桌面 11px、移动 `var(--m-fs-tiny)`；链接/强调色用 `--accent-primary-text`，不得直接用 `--accent-primary`
+- **移动端无信号横向紧凑条**：≤480 时 `.signal-empty` 从「大图标 + 空白」改为 `flex-direction: row` 的单行提示（16px 图标 + 文案 + 市场转弱提示），不再占满整卡
 - 热力图 + 信号列表：`1.4fr 1fr` → ≤1024px 单列
 - 热力图：移动端显示 Top 8 板块（桌面 12）
 - 日历热力图：七天横向月历，高度 320px（桌面）→ 260/280px（平板）→ 280px（手机），格子内两行文字需要比旧周视图更高
@@ -872,7 +932,7 @@ const { sectors } = await settingsApi.getReplayHeatmap(parseInt(heatmapPeriod.va
 - 无水平溢出（页面不需要左右滚动）
 - 表格可以水平滚动或列已隐藏
 - 表单控件纵向堆叠，不超出屏幕
-- 桌面图标轨 tooltip/aria-label 齐全，选中态正确；移动端底部标签栏 5 个入口 + 更多抽屉可开关
+- 桌面图标轨 tooltip/aria-label 齐全，选中态正确；移动端底部标签栏 5 个分组 + 同组子导航可切换，账号下拉可用
 - AI 面板桌面 640px / 移动全屏，Esc 可关闭、焦点归还
 - 图标焦点环可见，`prefers-reduced-motion` 下动效关闭
 - 图表高度和标签密度适合屏幕宽度

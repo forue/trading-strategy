@@ -800,9 +800,15 @@ store watch 从结果恢复净值曲线、每日明细与调仓记录。寻优�
 store 以 `deep watch` 持久化到 `sessionStorage`（key `replay-task-card`）：刷新后恢复任务卡、
 结果与明细，并自动切回「策略叠加回放」。运行中任务也恢复：寻优是后台任务，进度轮询放在
 常驻的 `ReplayTaskCard`（不依赖 DataReplay 是否挂载），刷新后停在任意页面都能续接；
-数据回放页 `onMounted` 也会接上完整轮询以取回明细。普通叠加回放是一次性请求，刷新即断，
-续接逻辑标记为失败并提示重跑（不会永远转圈）。切页签/切路由只停止「按日期回放」
-的自动轮播，不中断后台寻优轮询、不清除卡片。关闭卡片后刷新不会重现；登录/登出会清理会话态。
+数据回放页 `onMounted` 也会接上完整轮询以取回明细。叠加回放与寻优同为后台任务，
+刷新同样不中断：`/result` 在任务完成后返回完整结果（`status=done` 且 `result` 非空），
+页面 `onMounted` 从 store 恢复净值曲线与明细。切页签/切路由只停止「按日期回放」
+的自动轮播，不中断后台轮询、不清除卡片。关闭卡片后刷新不会重现；登录/登出会清理会话态。
+
+**后台任务结果的闭包归属**：`optimize_router.py` 的 `_overlay_result` / `_optimization_result`
+是 `create_optimize_router()` 工厂闭包内的变量，后台线程写入时必须用 `nonlocal` 而非
+`global`。误用 `global` 会写入模块级同名新变量，导致 `/result` 轮询永远读到 `None`——
+表现为「任务已完成（日志有结果）但前端一直转圈或刷新后无结果」。
 
 **`GET /data/replay/heatmap`**：一次范围查询后由服务端按板块聚合，返回
 `{dates, days, sectors:[{sector_name, main_net_inflow, index_change_pct, days}]}`，按
@@ -890,7 +896,7 @@ requests、numpy 计算）的路由都会卡住所有其他请求。实测：`/d
 
 | 表 | 说明 |
 |----|------|
-| `trade_signals` | 板块级信号落库（`/calculate` 生成信号后写入），唯一键 `uk_trade_signals_user (user_id, signal_date, strategy_type, sector_code, direction)`；索引 `idx_trade_signals_user` |
+| `trade_signals` | 板块级信号落库（`/calculate` 生成信号后写入），唯一键 `uk_trade_signals_user (user_id, signal_date, strategy_type, sector_code, direction)`；索引 `idx_trade_signals_user`。含 `etf_code` / `etf_name` 两列：推荐 ETF 代号与名称，前端仪表盘/信号页/今日信号接口依赖此列展示 |
 | `signal_daily_status` | 日级状态表：`EMPTY`（空仓）/ `HOLD`（持仓不变），唯一键 `uk_signal_daily_status (user_id, signal_date, strategy_type)`；索引 `idx_signal_daily_status_query`。空仓日没有板块信号行，必须靠本表才能在缓存过期后还原日历状态标记 |
 | `signal_outcomes` | 信号结果回填表，唯一键 `uk_signal_outcomes_user (user_id, signal_date, strategy_type, sector_code, direction, horizon_days)`；索引 `idx_signal_outcomes_perf` / `idx_signal_outcomes_user` |
 
@@ -909,6 +915,13 @@ requests、numpy 计算）的路由都会卡住所有其他请求。实测：`/d
 `/signals/history`（通知）统一走共享查询层 `shared/signal_store.py`，PG 优先、Redis 补齐未落库日期；
 PG 不可用时 `query_signals` / `query_daily_status` 返回空并降级到 Redis，不抛 500。
 Redis 只作当日热缓存（TTL 7 天），历史复盘不再依赖它。`/signals/performance` 本就只读 PG。
+
+**ETF 代号必须从 PG 一路带出**：`query_signals()` 的 SELECT 必须包含 `etf_code` / `etf_name`，
+`save_signals()` 写入与 `history_recalc.apply_recalc_to_production()` 回填也必须带这两列，
+`build_day_records()` 合成日历记录时同样保留。2026-12-05 曾因 PG 优先重构
+（`90085bc` 引入 `signal_store`）导致 PG 路径缺列：Redis 缓存的当日信号有 ETF 代号，
+缓存过期后从 PG 读回的信号没有——前端仪表盘/信号页的 ETF 代号整体消失。
+老库由 `ensure_schema()` 的 `ADD COLUMN IF NOT EXISTS` 幂等补列，不丢历史数据。
 
 **历史补录**：`sync_from_cache(lookback_days=7)` 在信号缓存存活期内把 `trade_signals` 与
 `signal_daily_status` 一并补录（`/signals/sync` 入口）；更早的过期缓存无法恢复。
