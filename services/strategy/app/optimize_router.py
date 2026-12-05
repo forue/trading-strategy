@@ -51,7 +51,7 @@ def create_optimize_router(*, resolve_actor, user_configs) -> APIRouter:
             n_jobs: 并行数。1=串行可复现，>1=并行但结果不可复现
             oos_dates: 样本外交易日列表；非空时先在剩余区间寻优，再在该区间做样本外验证
         """
-        global _optimization_result
+        nonlocal _optimization_result
         import optuna
         import threading
         optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -242,7 +242,6 @@ def create_optimize_router(*, resolve_actor, user_configs) -> APIRouter:
     @router.get("/data/replay/strategy-optimize/result")
     def get_optimize_result():
         """获取最近一次完成的寻优结果"""
-        global _optimization_result
         if _optimization_progress["active"]:
             return {"code": 200, "data": {"status": "running", "result": None}}
         return {"code": 200, "data": {"status": "done", "result": _optimization_result}}
@@ -299,7 +298,7 @@ def create_optimize_router(*, resolve_actor, user_configs) -> APIRouter:
             )
 
             # 后台线程执行寻优（可能远超HTTP超时），请求立即返回，前端轮询进度后拉取结果
-            global _optimization_result
+            nonlocal _optimization_result
             _optimization_result = None
             loop.run_in_executor(
                 None,
@@ -373,10 +372,10 @@ def create_optimize_router(*, resolve_actor, user_configs) -> APIRouter:
 
 
     def _run_overlay_task(daily_data, sorted_dates, strategy_type, params, initial_capital, sh_returns):
-        """后台执行叠加回测，结果写入全局 _overlay_result。
+        """后台执行叠加回测，结果写入路由闭包 _overlay_result。
         与寻优同构：HTTP 请求立即返回，计算在线程池进行，前端轮询进度/结果。
         """
-        global _overlay_result
+        nonlocal _overlay_result
         try:
             result_data = _run_backtest_core(
                 daily_data, sorted_dates, strategy_type, params, initial_capital,
@@ -426,7 +425,7 @@ def create_optimize_router(*, resolve_actor, user_configs) -> APIRouter:
         """数据回放 - 策略叠加：启动后台任务，立即返回；前端轮询进度后拉取结果。
         与寻优同构，计算不依赖前端连接——切页/刷新都不会中断回测。
         """
-        global _overlay_result
+        nonlocal _overlay_result
         actor = _resolve_actor(authorization, x_internal_token)
         try:
             start_date = request_body.get("start_date", "")
