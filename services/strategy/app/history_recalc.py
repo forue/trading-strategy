@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS history_recalc_results (
     signal_date DATE NOT NULL,
     sector_code VARCHAR(20),
     sector_name VARCHAR(50),
+    etf_code VARCHAR(20),
+    etf_name VARCHAR(50),
     direction VARCHAR(10),
     position_ratio DECIMAL(5,4),
     score DECIMAL(10,4),
@@ -57,6 +59,9 @@ def ensure_table() -> None:
     try:
         with conn.cursor() as cur:
             cur.execute(CREATE_RECALC_TABLE)
+            # 老库补列：重算结果需保留 ETF 代号，回填生产表时才不会清空
+            cur.execute("ALTER TABLE history_recalc_results ADD COLUMN IF NOT EXISTS etf_code VARCHAR(20)")
+            cur.execute("ALTER TABLE history_recalc_results ADD COLUMN IF NOT EXISTS etf_name VARCHAR(50)")
         conn.commit()
     finally:
         conn.close()
@@ -234,6 +239,7 @@ def save_recalc_results(
                     rows.append((
                         run_id, int(user_id), strategy_type, signal_date,
                         s.get("sector_code", ""), s.get("sector_name", ""),
+                        s.get("etf_code"), s.get("etf_name"),
                         s.get("direction", ""), float(s.get("position_ratio") or 0),
                         float(s.get("score") or 0), s.get("reason", ""),
                         result["position_status"], result["market_regime"], result["empty_reason"],
@@ -241,14 +247,14 @@ def save_recalc_results(
             else:
                 rows.append((
                     run_id, int(user_id), strategy_type, signal_date,
-                    "", "", result["position_status"], 0, 0, result["empty_reason"],
+                    "", "", None, None, result["position_status"], 0, 0, result["empty_reason"],
                     result["position_status"], result["market_regime"], result["empty_reason"],
                 ))
             from psycopg2.extras import execute_values
             execute_values(cur, """
                 INSERT INTO history_recalc_results
                     (run_id, user_id, strategy_type, signal_date, sector_code, sector_name,
-                     direction, position_ratio, score, reason, position_status,
+                     etf_code, etf_name, direction, position_ratio, score, reason, position_status,
                      market_regime, empty_reason)
                 VALUES %s
                 ON CONFLICT (run_id, user_id, strategy_type, signal_date, sector_code, direction)
@@ -284,7 +290,7 @@ def apply_recalc_to_production(
         with conn.cursor() as cur:
             sql = """
                 SELECT user_id, strategy_type, signal_date::text,
-                       sector_code, sector_name, direction, position_ratio::float,
+                       sector_code, sector_name, etf_code, etf_name, direction, position_ratio::float,
                        score::float, reason, position_status, market_regime, empty_reason
                 FROM history_recalc_results
                 WHERE run_id = %s AND signal_date BETWEEN %s AND %s
@@ -305,10 +311,11 @@ def apply_recalc_to_production(
     from collections import defaultdict
     by_day: dict[tuple, list] = defaultdict(list)
     for r in rows:
-        (uid, st, date_str, code, name, direction, ratio, score, reason,
+        (uid, st, date_str, code, name, etf_code, etf_name, direction, ratio, score, reason,
          pos_status, regime, empty_reason) = r
         by_day[(uid, st, date_str)].append({
-            "code": code, "name": name, "direction": direction, "ratio": ratio,
+            "code": code, "name": name, "etf_code": etf_code, "etf_name": etf_name,
+            "direction": direction, "ratio": ratio,
             "score": score, "reason": reason, "position_status": pos_status,
             "regime": regime, "empty_reason": empty_reason,
         })
@@ -337,13 +344,14 @@ def apply_recalc_to_production(
                     cur.execute("""
                         INSERT INTO trade_signals
                             (user_id, signal_date, strategy_type, sector_code, sector_name,
-                             direction, position_ratio, score, reason)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                             etf_code, etf_name, direction, position_ratio, score, reason)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         ON CONFLICT (user_id, strategy_type, signal_date, sector_code, direction)
                         DO UPDATE SET score=EXCLUDED.score, reason=EXCLUDED.reason,
-                                      position_ratio=EXCLUDED.position_ratio, sector_name=EXCLUDED.sector_name
-                    """, (uid, date_str, st, s["code"], s["name"], s["direction"],
-                          s["ratio"], s["score"], s["reason"]))
+                                      position_ratio=EXCLUDED.position_ratio, sector_name=EXCLUDED.sector_name,
+                                      etf_code=EXCLUDED.etf_code, etf_name=EXCLUDED.etf_name
+                    """, (uid, date_str, st, s["code"], s["name"], s["etf_code"], s["etf_name"],
+                          s["direction"], s["ratio"], s["score"], s["reason"]))
                     applied["signals"] += 1
 
                 status_row = items[0]

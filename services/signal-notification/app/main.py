@@ -744,6 +744,7 @@ async def get_today_signals(
             {
                 "signal_date": r["signal_date"], "strategy_type": r["strategy_type"],
                 "sector_code": r["sector_code"], "sector_name": r["sector_name"],
+                "etf_code": r.get("etf_code"), "etf_name": r.get("etf_name"),
                 "direction": r["direction"], "position_ratio": r["position_ratio"],
                 "score": r["score"], "reason": r["reason"],
             }
@@ -774,6 +775,7 @@ async def get_signal_history(
         {
             "signal_date": r["signal_date"], "strategy_type": r["strategy_type"],
             "sector_code": r["sector_code"], "sector_name": r["sector_name"],
+            "etf_code": r.get("etf_code"), "etf_name": r.get("etf_name"),
             "direction": r["direction"], "position_ratio": r["position_ratio"],
             "score": r["score"], "reason": r["reason"],
         }

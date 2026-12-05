@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS trade_signals (
     strategy_type VARCHAR(20) NOT NULL,
     sector_code VARCHAR(20) NOT NULL,
     sector_name VARCHAR(50) NOT NULL,
+    etf_code VARCHAR(20),  -- 推荐 ETF 代码，信号详情与前端展示依赖此列
+    etf_name VARCHAR(50),  -- 推荐 ETF 名称
     direction VARCHAR(10) NOT NULL,  -- BUY / SELL
     position_ratio DECIMAL(5,4) NOT NULL,  -- 建议仓位比例
     score DECIMAL(10,4),  -- 评分

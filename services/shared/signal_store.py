@@ -39,7 +39,8 @@ def query_signals(
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
                 SELECT signal_date::text AS signal_date, strategy_type, sector_code,
-                       sector_name, direction, position_ratio::float AS position_ratio,
+                       sector_name, etf_code, etf_name,
+                       direction, position_ratio::float AS position_ratio,
                        score::float AS score, reason, created_at::text AS created_at
                 FROM trade_signals
                 WHERE user_id = %s AND strategy_type = %s
@@ -96,6 +97,8 @@ def build_day_records(statuses: list[dict], signals: list[dict]) -> dict[str, li
             "strategy_type": s.get("strategy_type", ""),
             "sector_code": s.get("sector_code", ""),
             "sector_name": s.get("sector_name", ""),
+            "etf_code": s.get("etf_code"),
+            "etf_name": s.get("etf_name"),
             "direction": s.get("direction", ""),
             "position_ratio": float(s.get("position_ratio") or 0),
             "score": float(s.get("score") or 0),

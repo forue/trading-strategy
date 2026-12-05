@@ -154,6 +154,8 @@ CREATE TABLE IF NOT EXISTS trade_signals (
     strategy_type VARCHAR(20) NOT NULL,
     sector_code VARCHAR(20) NOT NULL,
     sector_name VARCHAR(50) NOT NULL,
+    etf_code VARCHAR(20),
+    etf_name VARCHAR(50),
     direction VARCHAR(10) NOT NULL,
     position_ratio DECIMAL(5,4) NOT NULL,
     score DECIMAL(10,4),
@@ -163,6 +165,13 @@ CREATE TABLE IF NOT EXISTS trade_signals (
         UNIQUE(user_id, signal_date, strategy_type, sector_code, direction)
 )
 """
+
+# 老库补列：init-db.sql 只在首次初始化执行，存量库必须先补列再写入 ETF 代号。
+# /signals/today 优先读 PG，缺列时前端 ETF 代号永久为空。
+_MIGRATE_TRADE_SIGNALS_ETF = [
+    "ALTER TABLE trade_signals ADD COLUMN IF NOT EXISTS etf_code VARCHAR(20)",
+    "ALTER TABLE trade_signals ADD COLUMN IF NOT EXISTS etf_name VARCHAR(50)",
+]
 
 # 日级信号状态：空仓日 / 持仓不变日没有板块级信号行，必须单独持久化，
 # 否则 Redis 过期后日历无法还原 EMPTY / HELD 标记，复盘时历史日期会变成空白。
@@ -213,6 +222,8 @@ def ensure_schema() -> None:
     try:
         with conn.cursor() as cur:
             cur.execute(_CREATE_TRADE_SIGNALS)
+            for stmt in _MIGRATE_TRADE_SIGNALS_ETF:
+                cur.execute(stmt)
             cur.execute(_CREATE_SIGNAL_DAILY_STATUS)
             cur.execute(_CREATE_SIGNAL_OUTCOMES)
             cur.execute(_MIGRATE_SIGNAL_OUTCOMES)
@@ -320,6 +331,8 @@ def save_signals(
             strategy_type,
             code,
             s.get("sector_name") or code,
+            s.get("etf_code"),
+            s.get("etf_name"),
             _enum_value(s.get("direction", "")),
             float(s.get("position_ratio") or 0.0),
             float(s.get("score") or 0.0),
@@ -332,7 +345,7 @@ def save_signals(
     _insert_prefix = """
         INSERT INTO trade_signals
             (user_id, signal_date, strategy_type, sector_code, sector_name,
-             direction, position_ratio, score, reason)
+             etf_code, etf_name, direction, position_ratio, score, reason)
         VALUES %s
         ON CONFLICT (user_id, signal_date, strategy_type, sector_code, direction)
     """
@@ -340,6 +353,8 @@ def save_signals(
         "DO NOTHING" if not upsert else """
         DO UPDATE SET
             sector_name = EXCLUDED.sector_name,
+            etf_code = EXCLUDED.etf_code,
+            etf_name = EXCLUDED.etf_name,
             position_ratio = EXCLUDED.position_ratio,
             score = EXCLUDED.score,
             reason = EXCLUDED.reason
