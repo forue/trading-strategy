@@ -187,7 +187,7 @@
       </aside>
     </div>
 
-    <el-dialog v-model="summaryVisible" title="训练结算" width="780px" :close-on-click-modal="false">
+    <el-dialog v-model="summaryVisible" title="训练结算" width="780px" :close-on-click-modal="false" append-to-body>
       <div v-if="summary" class="summary">
         <div class="summary-reveal">
           <span class="reveal-label">标的</span>
@@ -277,7 +277,7 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="replayVisible" title="训练复盘" size="80%" :destroy-on-close="true">
+    <el-drawer append-to-body v-model="replayVisible" title="训练复盘" size="80%" :destroy-on-close="true">
       <div v-if="replayRecord" class="replay">
         <div class="summary-reveal">
           <span class="reveal-label">标的</span>
@@ -394,7 +394,7 @@
       </div>
     </el-drawer>
 
-    <el-drawer v-model="historyVisible" title="历史复盘" size="560px">
+    <el-drawer append-to-body v-model="historyVisible" title="历史复盘" size="560px">
       <template v-if="stats && stats.total">
         <div class="stat-grid">
           <div><span>训练次数</span><b>{{ stats.total }}</b></div>

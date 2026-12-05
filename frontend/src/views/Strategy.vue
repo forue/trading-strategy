@@ -1,9 +1,8 @@
 <template>
   <div class="strategy-page">
-    <el-row :gutter="20">
-      <!-- 三档策略卡片 -->
-      <el-col :xs="24" :md="12" :lg="8" v-for="strategy in strategies" :key="strategy.type">
-        <div class="strategy-card" :class="strategy.type.toLowerCase()">
+    <!-- 三档策略卡片：桌面网格，移动端横向吸附滑动便于对比 -->
+    <div ref="cardsRef" class="strategy-cards" @scroll.passive="onCardsScroll">
+      <div v-for="strategy in strategies" :key="strategy.type" class="strategy-card" :class="strategy.type.toLowerCase()">
           <div class="strategy-header">
             <el-icon :size="32"><component :is="strategy.icon" /></el-icon>
             <h3>{{ strategy.name }}</h3>
@@ -46,9 +45,20 @@
             <el-button type="primary" @click="saveStrategy(strategy)">保存配置</el-button>
             <el-button type="warning" plain @click="resetStrategy(strategy)">恢复默认</el-button>
           </div>
-        </div>
-      </el-col>
-    </el-row>
+      </div>
+    </div>
+
+    <nav class="strategy-dots" aria-label="策略卡片切换">
+      <button
+        v-for="(strategy, i) in strategies"
+        :key="strategy.type"
+        type="button"
+        :class="{ active: i === activeCard }"
+        :aria-label="`查看${strategy.name}`"
+        :aria-current="i === activeCard ? 'true' : undefined"
+        @click="scrollToCard(i)"
+      />
+    </nav>
 
     <!-- 回测区域 -->
     <div class="page-card page-section">
@@ -313,6 +323,27 @@ import { useThemeStore } from '@/stores/theme'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 
 const { isMobile } = useBreakpoint()
+const cardsRef = ref<HTMLElement | null>(null)
+const activeCard = ref(0)
+
+const onCardsScroll = () => {
+  const box = cardsRef.value
+  if (!box) return
+  let closest = 0
+  let distance = Infinity
+  Array.from(box.children).forEach((child, i) => {
+    const d = Math.abs((child as HTMLElement).offsetLeft - box.scrollLeft)
+    if (d < distance) { distance = d; closest = i }
+  })
+  activeCard.value = closest
+}
+
+const scrollToCard = (index: number) => {
+  const box = cardsRef.value
+  const card = box?.children[index] as HTMLElement | undefined
+  if (!box || !card) return
+  box.scrollTo({ left: card.offsetLeft - box.offsetLeft, behavior: 'smooth' })
+}
 
 use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
@@ -914,6 +945,14 @@ const backtestChartOption = computed(() => {
 </script>
 
 <style lang="scss" scoped>
+/* 桌面三列网格；移动端由下方媒体查询改为横向吸附滑动 */
+.strategy-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.strategy-dots { display: none; }
+
 .strategy-card {
   position: relative;
   padding: 24px;
@@ -1065,7 +1104,49 @@ const backtestChartOption = computed(() => {
 .empty-portfolio { color: var(--text-tertiary); font-size: 13px; padding: 8px 0; }
 
 @media (max-width: 768px) {
-  .strategy-card { padding: 16px; }
+  /* 三张卡片横向吸附滑动，露出下一张边缘提示可滑动 */
+  .strategy-cards {
+    display: flex;
+    gap: 12px;
+    margin: 0 -10px;
+    padding: 4px 10px 12px;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: 10px;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar { display: none; }
+
+    .strategy-card {
+      flex: 0 0 calc(100vw - 64px);
+      min-width: 0;
+      box-sizing: border-box;
+      scroll-snap-align: start;
+      padding: 16px;
+    }
+  }
+
+  .strategy-dots {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    margin: 2px 0 16px;
+
+    button {
+      width: 6px;
+      height: 6px;
+      padding: 0;
+      border: 0;
+      border-radius: 3px;
+      background: var(--border-strong);
+      cursor: pointer;
+      transition: width var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+
+      &.active { width: 18px; background: var(--accent-primary); }
+      &:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+    }
+  }
+
   .strategy-header h3 { font-size: 15px; }
   .backtest-result .result-item { padding: 10px; strong { font-size: 16px; } }
   .backtest-chart { height: var(--chart-h-md); }
@@ -1179,7 +1260,7 @@ const backtestChartOption = computed(() => {
 
   /* 数据范围是 el-tag（高 20），采集历史数据是 el-button（高 36），并排时规格不一致。
      手机端改为卡片头纵向两行：tag 整行、按钮整行 */
-  .card-header { flex-wrap: wrap; row-gap: 6px; }
+  .card-header { flex-wrap: wrap; row-gap: var(--ctrl-row-gap); }
   .backtest-header-right { width: 100%; flex-direction: column; align-items: stretch; gap: 6px; }
   .backtest-header-right .el-tag { font-size: 11px; height: auto; padding: 5px 8px; display: block; text-align: center; }
   .backtest-header-right .el-button { width: 100%; margin-left: 0; }

@@ -129,7 +129,7 @@
     </div>
 
     <!-- 策略编辑器 -->
-    <el-drawer v-model="editorOpen" :title="editingId ? '编辑策略' : detailMode ? '策略详情' : '新建策略'" size="min(640px, 100%)">
+    <el-drawer append-to-body v-model="editorOpen" :title="editingId ? '编辑策略' : detailMode ? '策略详情' : '新建策略'" size="min(640px, 100%)">
       <el-form :model="form" label-position="top" :disabled="detailMode">
         <el-form-item label="策略名称" required>
           <el-input v-model="form.name" maxlength="80" placeholder="例如：强势板块低吸策略" />
@@ -234,7 +234,7 @@
     </el-drawer>
 
     <!-- 版本记录 -->
-    <el-drawer v-model="versionsOpen" title="版本记录" size="min(520px, 100%)">
+    <el-drawer append-to-body v-model="versionsOpen" title="版本记录" size="min(520px, 100%)">
       <div v-if="!versions.length" class="ws-empty">暂无版本记录</div>
       <div v-for="v in versions" :key="v.version" class="ws-version-row">
         <div>
@@ -248,7 +248,7 @@
     </el-drawer>
 
     <!-- 自建算法编辑 -->
-    <el-dialog v-model="algorithmOpen" :title="algorithmId ? '编辑算法' : '新建算法'" width="min(560px, 100%)">
+    <el-dialog v-model="algorithmOpen" :title="algorithmId ? '编辑算法' : '新建算法'" width="min(560px, 100%)" append-to-body>
       <el-form :model="algorithmForm" label-position="top">
         <el-form-item label="算法名称" required>
           <el-input v-model="algorithmForm.name" maxlength="80" placeholder="例如：资金流强势确认" />
@@ -284,7 +284,7 @@
     </el-dialog>
 
     <!-- 应用运行 -->
-    <el-drawer v-model="runOpen" title="应用策略" size="min(720px, 100%)" @closed="disposeChart">
+    <el-drawer append-to-body v-model="runOpen" title="应用策略" size="min(720px, 100%)" @closed="disposeChart">
       <div class="ws-run-form">
         <el-radio-group v-model="runForm.mode">
           <el-radio-button value="simulation">模拟回测</el-radio-button>

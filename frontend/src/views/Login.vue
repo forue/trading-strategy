@@ -21,7 +21,6 @@
             :model="loginForm"
             :rules="loginRules"
             label-width="0"
-            size="large"
             @keyup.enter="handleLogin"
           >
             <el-form-item prop="username">
@@ -41,7 +40,7 @@
               />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" size="large" :loading="loading" style="width: 100%; height: 44px" @click="handleLogin">
+              <el-button type="primary" :loading="loading" style="width: 100%" @click="handleLogin">
                 {{ loading ? '登录中...' : '登 录' }}
               </el-button>
             </el-form-item>
@@ -54,7 +53,6 @@
             :model="registerForm"
             :rules="registerRules"
             label-width="0"
-            size="large"
           >
             <el-form-item prop="username">
               <el-input
@@ -90,7 +88,7 @@
               />
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" size="large" :loading="loading" style="width: 100%; height: 44px" @click="handleRegister">
+              <el-button type="primary" :loading="loading" style="width: 100%" @click="handleRegister">
                 {{ loading ? '注册中...' : '注 册' }}
               </el-button>
             </el-form-item>

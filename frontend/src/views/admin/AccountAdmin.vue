@@ -113,6 +113,7 @@
       :title="editingId ? '编辑账号' : '新建账号'"
       width="460px"
       :close-on-click-modal="false"
+      append-to-body
     >
       <el-form :model="form" label-width="80px">
         <el-form-item label="用户名">

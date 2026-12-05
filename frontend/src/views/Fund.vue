@@ -190,7 +190,7 @@
       </el-table></div>
     </div>
 
-    <el-dialog v-model="showTransferDialog" title="新增银证转账" width="460px">
+    <el-dialog v-model="showTransferDialog" title="新增银证转账" width="460px" append-to-body>
       <el-form :model="transferForm" label-width="70px">
         <el-form-item label="日期">
           <el-date-picker v-model="transferForm.date" type="date" placeholder="选择日期" value-format="YYYY-MM-DD"

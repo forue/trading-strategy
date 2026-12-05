@@ -5,9 +5,6 @@
       <div class="card-header">
         <span class="card-title">策略复盘</span>
         <div class="header-actions">
-          <el-select v-model="currentStrategy" size="small" class="ctrl-strategy">
-            <el-option v-for="o in STRATEGY_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-          </el-select>
           <el-select v-model="horizonDays" size="small" class="ctrl-horizon">
             <el-option v-for="h in horizons" :key="h" :label="`持有 ${h} 交易日`" :value="h" />
           </el-select>
@@ -180,7 +177,7 @@ import VChart from 'vue-echarts'
 import { ElMessage } from 'element-plus'
 import { strategyApi, type SignalPerformance } from '@/api/strategy'
 import { useThemeStore } from '@/stores/theme'
-import { useStrategyStore, STRATEGY_OPTIONS } from '@/stores/strategy'
+import { useStrategyStore } from '@/stores/strategy'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 
 const { isMobile } = useBreakpoint()
@@ -344,7 +341,6 @@ onMounted(() => {
 .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; flex-wrap: wrap; gap: 8px; }
 .card-title { font-size: 18px; font-weight: 600; color: var(--text-primary); }
 .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.ctrl-strategy { width: 120px; max-width: 100%; }
 .ctrl-horizon { width: 140px; max-width: 100%; }
 .ctrl-daterange { width: 260px; max-width: 100%; }
 .meta-alert { margin-bottom: 16px; }
@@ -471,14 +467,14 @@ onMounted(() => {
      表现为「回填收益」在行首仍然右移 12px */
   .header-actions > :deep(.el-date-editor) { grid-column: 1 / -1; width: 100% !important; }
   .header-actions > :deep(.el-button) { margin-left: 0 !important; }
-  .ctrl-strategy, .ctrl-horizon { width: 100%; }
+  .ctrl-horizon { width: 100%; }
   .card-header { flex-direction: column; align-items: stretch; margin-bottom: 12px; }
   .chart-grid, .detail-grid { gap: 8px; margin-bottom: 8px; }
   .chart-block, .detail-block { padding: 10px; border-radius: 8px; }
 }
 
 @media (max-width: 480px) {
-  .card-header { margin-bottom: 10px; gap: 6px; }
+  .card-header { margin-bottom: 10px; gap: var(--ctrl-gap); }
   .meta-alert { margin-bottom: 8px; }
   .stat-card {
     gap: 2px;

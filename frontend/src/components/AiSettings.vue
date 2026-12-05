@@ -94,7 +94,7 @@
     </div>
 
     <!-- 编辑提供商对话框 -->
-    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑提供商' : '添加提供商'" width="640px">
+    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑提供商' : '添加提供商'" width="640px" append-to-body>
       <el-form :model="editForm" label-width="100px">
         <el-form-item label="提供商ID">
           <el-input v-model="editForm.id" :disabled="isEdit" placeholder="如: my-api" />

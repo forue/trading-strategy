@@ -478,7 +478,7 @@ loadSectors()
   :deep(.el-select) { max-width: 100%; }
 }
 @media (max-width: 480px) {
-  .card-header { flex-direction: column; align-items: stretch; margin-bottom: 10px; gap: 6px; }
+  .card-header { flex-direction: column; align-items: stretch; margin-bottom: 10px; gap: var(--ctrl-gap); }
   .header-actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .header-actions .el-button { grid-column: 1 / -1; }
   :deep(.el-select) { width: 100% !important; }
