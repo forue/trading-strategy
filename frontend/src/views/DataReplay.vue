@@ -614,6 +614,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted, onUpdated, onUnmounted, nextTick } from 'vue'
+import { useRoute } from 'vue-router'
 import VChart from 'vue-echarts'
 import { use, getInstanceByDom } from 'echarts/core'
 import { BarChart, LineChart, ScatterChart, CandlestickChart } from 'echarts/charts'
@@ -628,6 +629,7 @@ import { useReplayTaskStore } from '@/stores/replayTask'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import dayjs from 'dayjs'
 
+const route = useRoute()
 const bp = useBreakpoint()
 const strategyStore = useStrategyStore()
 const replayTaskStore = useReplayTaskStore()
@@ -2062,6 +2064,20 @@ async function init() {
   } catch { /* ignore */ }
   try { sectorList.value = await settingsApi.getReplaySectors() } catch { /* ignore */ }
   await loadAvailableDates()
+  // 从首页信号卡跳转：?mode=bySector&sector=<板块代码>&date=<信号日期>
+  // 自动切到按板块回放并选中板块；日期窗口固定为「最近半年往前」（今天-6个月 ~ 今天），
+  // 不以信号日居中，避免出现未来时间；信号日只作为 query 保留供后续高亮。
+  const sector = String(route.query.sector || '')
+  if (route.query.mode === 'bySector' && sector) {
+    replayMode.value = 'bySector'
+    selectedSectorForHistory.value = sector
+    const today = dayjs()
+    sectorDateRange.value = [
+      today.subtract(6, 'month').format('YYYY-MM-DD'),
+      today.format('YYYY-MM-DD'),
+    ]
+    await loadSectorHistory()
+  }
 }
 
 // 全局策略切换时同步回放策略
@@ -2447,7 +2463,7 @@ init()
     .stat-value.name { font-size: 13px; line-height: 1.3; word-break: break-all; }
     .stat-label { font-size: 10px; }
   }
-  .card-header { flex-direction: column; align-items: stretch; gap: 6px; }
+  .card-header { flex-direction: column; align-items: stretch; gap: var(--ctrl-gap); }
 
   /* 雪球式工具栏：周期四等分 + 均线开关第二行，触控高度 32px；
      分段样式（高/内边距/字号/等分）统一由 mobile.scss 的 .fill 规范负责 */

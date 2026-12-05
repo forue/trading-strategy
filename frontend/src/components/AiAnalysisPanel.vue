@@ -3,11 +3,11 @@
     <div class="panel-header">
       <el-icon><MagicStick /></el-icon>
       <span>AI 分析</span>
-      <el-tag v-if="loading" size="small" type="info">分析中...</el-tag>
+      <el-tag v-if="isLoading" size="small" type="info">分析中...</el-tag>
       <el-tag v-else-if="analyses.length > 0" size="small" type="success">{{ analyses.length }} 条分析</el-tag>
     </div>
 
-    <div v-if="loading" class="loading-state">
+    <div v-if="isLoading" class="loading-state">
       <el-skeleton :rows="3" animated />
     </div>
 
@@ -61,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { MagicStick, Warning, InfoFilled } from '@element-plus/icons-vue'
 import { aiApi } from '@/api/ai'
 import type { SignalAnalysis } from '@/api/ai'
@@ -69,12 +69,21 @@ import type { SignalAnalysis } from '@/api/ai'
 const props = defineProps<{
   strategyType: string
   signalDate?: string
+  // 外部传入的历史分析结果（如点击日历后回放当日快照）：传入时不再调 AI 实时生成
+  analysesOverride?: SignalAnalysis[]
+  externalLoading?: boolean
 }>()
 
 const loading = ref(false)
 const analyses = ref<SignalAnalysis[]>([])
 
+const isLoading = computed(() => props.externalLoading || loading.value)
+
 async function loadAnalyses() {
+  if (props.analysesOverride) {
+    analyses.value = props.analysesOverride
+    return
+  }
   if (!props.strategyType) return
   loading.value = true
   try {
@@ -93,7 +102,7 @@ function getConfidenceColor(confidence: number): string {
   return '#f56c6c'
 }
 
-watch(() => [props.strategyType, props.signalDate], loadAnalyses, { immediate: true })
+watch(() => [props.strategyType, props.signalDate, props.analysesOverride], loadAnalyses, { immediate: true })
 </script>
 
 <style lang="scss" scoped>
@@ -128,6 +137,9 @@ watch(() => [props.strategyType, props.signalDate], loadAnalyses, { immediate: t
 
   .loading-state, .empty-state {
     padding: 20px;
+    /* 骨架态与「1-2 条分析」的实测高度对齐，避免切换策略时卡片高度跳变。
+       内容超过 2 条时由真实内容自然撑开（内容驱动的高度变化是合理的）。 */
+    min-height: 220px;
   }
 
   .analysis-list {
@@ -243,7 +255,7 @@ watch(() => [props.strategyType, props.signalDate], loadAnalyses, { immediate: t
     }
 
     .loading-state,
-    .empty-state { padding: 10px; }
+    .empty-state { padding: 10px; min-height: 180px; }
 
     .analysis-list .analysis-card {
       padding: 9px 0;

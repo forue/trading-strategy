@@ -1,21 +1,8 @@
 <template>
   <div class="dashboard">
-    <!-- Stat Cards -->
-    <div class="stat-grid">
-      <div v-for="stat in stats" :key="stat.label" class="stat-card">
-        <div class="stat-icon" :style="{ background: stat.bgColor, color: stat.color }">
-          <el-icon :size="22"><component :is="stat.icon" /></el-icon>
-        </div>
-        <div class="stat-body">
-          <div class="stat-value">{{ stat.value }}</div>
-          <div class="stat-label">{{ stat.label }}</div>
-        </div>
-      </div>
-    </div>
-
     <div class="dashboard-grid">
       <!-- Heatmap -->
-      <div class="page-card heatmap-card" v-loading="heatmapLoading">
+      <div class="page-card heatmap-card" v-loading="heatmapLoading && !strategySwitching">
         <div class="card-header">
           <span class="card-title">板块资金流向热力图</span>
           <el-radio-group v-model="heatmapPeriod" size="small">
@@ -24,19 +11,31 @@
             <el-radio-button value="20d">20日</el-radio-button>
           </el-radio-group>
         </div>
-        <v-chart :option="heatmapOption" class="heatmap-chart" autoresize />
+        <div v-if="strategySwitching" class="chart-skeleton heatmap-skeleton-block"></div>
+        <v-chart v-else :option="heatmapOption" class="heatmap-chart" autoresize />
       </div>
 
-      <!-- Today's Signals -->
+      <!-- Today's Signals / 选中日期信号（点击日历就地联动） -->
       <div class="page-card signals-card">
         <div class="card-header">
-          <span class="card-title">今日策略信号</span>
-          <el-select v-model="currentStrategy" size="small" style="width: 120px">
-            <el-option v-for="o in STRATEGY_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-          </el-select>
+          <span class="card-title">{{ signalCardTitle }}</span>
+          <el-button v-if="selectedDate" size="small" link type="primary" @click="clearSelectedDate">返回今日</el-button>
         </div>
-        <div class="signal-list">
-          <div v-for="signal in todaySignals" :key="signal.id" class="signal-item">
+        <!-- 日历状态提示（空仓/清仓/建仓/持仓稳定）就地显示 -->
+        <div v-if="selectedDate" class="signal-status-hint">
+          <el-alert
+            :type="selectedDateIsEmpty ? 'info' : selectedDateIsClear ? 'warning' : 'success'"
+            :closable="false"
+            show-icon
+            :title="selectedDateStatusTitle"
+            :description="selectedDateStatusDesc"
+          />
+        </div>
+        <div v-if="strategySwitching" class="signal-list">
+          <el-skeleton :rows="bp.isMobile.value ? 1 : 3" animated />
+        </div>
+        <div v-else class="signal-list">
+          <div v-for="signal in displaySignals" :key="signal.id || signal.sector_code" class="signal-item">
             <div class="signal-top">
               <span class="sector-name">{{ signal.sector_name }}</span>
               <span class="signal-direction" :class="signal.direction === 'BUY' ? 'signal-buy' : 'signal-sell'">
@@ -44,149 +43,53 @@
               </span>
             </div>
             <div class="signal-meta">
-              <span v-if="signal.etf_code" class="meta-tag">{{ signal.etf_code }} {{ signal.etf_name }}</span>
+              <router-link
+                v-if="signal.etf_code"
+                :to="{ path: '/data-replay', query: { mode: 'bySector', sector: signal.sector_code, date: signalDateOf(signal) } }"
+                class="meta-tag meta-tag-link"
+                :title="`查看 ${signal.etf_name || signal.etf_code} 的 K 线回放`"
+              >{{ signal.etf_code }} {{ signal.etf_name }}</router-link>
               <span>评分 {{ signal.score?.toFixed(2) }}</span>
               <span>仓位 {{ ((signal.position_ratio || 0) * 100).toFixed(1) }}%</span>
+              <span v-if="selectedDate" class="date-tag">{{ selectedDate }}</span>
             </div>
           </div>
-          <div v-if="todaySignals.length === 0" class="signal-empty">
-            <el-icon :size="36" color="var(--text-tertiary)"><Bell /></el-icon>
-            <p>今日暂无信号</p>
+          <div v-if="displaySignals.length === 0" class="signal-empty">
+            <template v-if="bp.isMobile.value">
+              <el-icon :size="16"><Bell /></el-icon>
+              <span>{{ selectedDate ? '该日无持仓信号' : '今日暂无信号' }}</span>
+              <span v-if="!selectedDate" class="empty-hint">市场可能转弱，详见 AI 分析</span>
+            </template>
+            <template v-else>
+              <el-icon :size="36" color="var(--text-tertiary)"><Bell /></el-icon>
+              <p>{{ selectedDate ? '该日无持仓信号' : '今日暂无信号' }}</p>
+            </template>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- Calendar -->
+    <!-- Calendar：首页中心点，点击日期就地联动信号卡与 AI 分析卡 -->
     <div class="page-card">
       <div class="card-header calendar-header">
         <span class="card-title">策略信号日历</span>
+        <span v-if="selectedDate" class="calendar-selected-hint">已选 {{ selectedDate }}，信号与 AI 分析已联动</span>
         <el-date-picker v-model="calendarMonth" type="month" placeholder="选择月份" size="small" value-format="YYYY-MM" class="calendar-picker" :editable="false" />
       </div>
-      <v-chart :option="calendarOption" class="calendar-chart" autoresize @click="handleCalendarClick" />
+      <div v-if="strategySwitching" class="chart-skeleton calendar-skeleton-block"></div>
+      <v-chart v-else :option="calendarOption" class="calendar-chart" autoresize @click="handleCalendarClick" />
     </div>
 
-    <!-- AI Panels -->
+    <!-- AI Panels：signalDate 与历史分析快照由日历选择驱动 -->
     <div class="dashboard-grid" style="margin-top: 0">
-      <AiAnalysisPanel :strategy-type="currentStrategy" />
+      <AiAnalysisPanel
+        :strategy-type="currentStrategy"
+        :signal-date="selectedDate || undefined"
+        :analyses-override="selectedDate ? selectedAnalysis : undefined"
+        :external-loading="strategySwitching || (selectedDate ? analysisLoading : false)"
+      />
       <RiskAlertPanel ref="riskPanel" />
     </div>
-
-    <!-- Signal Detail Dialog -->
-    <el-dialog v-model="signalDialogVisible" :title="`${selectedDate} 信号详情`" width="640px" class="signal-dialog" :style="{ '--dialog-max-h': 'min(75vh, 600px)' }">
-      <div class="signal-dialog-body">
-        <!-- 空仓/清仓状态必须显式标注，避免"无信号"被误解为"没计算" -->
-        <el-alert
-          v-if="selectedDateIsEmpty"
-          type="info"
-          :closable="false"
-          show-icon
-          style="margin-bottom: 12px"
-          title="该交易日空仓"
-          :description="selectedDateEmptyReason || '当日未生成任何持仓信号（可能为市场转弱触发空仓，或信号已重新计算）。'"
-        />
-        <el-alert
-          v-else-if="selectedDateIsClear"
-          type="warning"
-          :closable="false"
-          show-icon
-          style="margin-bottom: 12px"
-          title="已清仓"
-          :description="selectedDateSignals.length === 0
-            ? '前一交易日有持仓，当日无新信号，持仓已离场'
-            : `当日信号为清仓卖出，持仓已全部离场（${selectedDateClearReason}）`"
-        />
-        <el-alert
-          v-else-if="selectedDateIsBuild"
-          type="success"
-          :closable="false"
-          show-icon
-          style="margin-bottom: 12px"
-          title="已建仓"
-          :description="`前一交易日空仓，当日新增持仓（${selectedDateSignals[0]?.reason || ''}）`"
-        />
-        <el-alert
-          v-else-if="selectedDateIsStable"
-          type="success"
-          :closable="false"
-          show-icon
-          style="margin-bottom: 12px"
-          title="持仓稳定"
-          description="与上一交易日的板块、方向与仓位完全一致，未发生调仓"
-        />
-
-        <!-- 手机端：五列表格在 390px 下必然被挤压，改为两行信息块 -->
-        <ul v-if="bp.isMobile.value" class="m-signal-list">
-          <li v-for="(row, ri) in selectedDateSignals" :key="ri" class="m-signal-row">
-            <div class="m-row-head">
-              <span class="m-row-name">{{ row.sector_name }}</span>
-              <el-tag v-if="isClearSignal(row)" type="warning" size="small">清仓</el-tag>
-              <span v-else :class="row.direction === 'BUY' ? 'signal-buy' : 'signal-sell'">
-                {{ row.direction === 'BUY' ? '买入' : '卖出' }}
-              </span>
-            </div>
-            <div class="m-row-meta">
-              <span>{{ row.etf_code || '—' }}</span>
-              <span>评分 {{ row.score != null ? row.score.toFixed(2) : '—' }}</span>
-              <span>仓位 {{ ((row.position_ratio || 0) * 100).toFixed(1) }}%</span>
-            </div>
-          </li>
-        </ul>
-
-        <div v-else class="responsive-table">
-          <el-table :data="selectedDateSignals" max-height="200">
-            <el-table-column prop="sector_name" label="板块" />
-            <el-table-column prop="direction" label="方向">
-              <template #default="{ row }">
-                <el-tag v-if="isClearSignal(row)" type="warning" size="small">清仓</el-tag>
-                <span v-else :class="row.direction === 'BUY' ? 'signal-buy' : 'signal-sell'">
-                  {{ row.direction === 'BUY' ? '买入' : '卖出' }}
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="etf_code" label="ETF" />
-            <el-table-column prop="score" label="评分" align="right">
-              <template #default="{ row }">{{ row.score?.toFixed(2) ?? '—' }}</template>
-            </el-table-column>
-            <el-table-column prop="position_ratio" label="仓位" align="right">
-              <template #default="{ row }">{{ ((row.position_ratio || 0) * 100).toFixed(1) }}%</template>
-            </el-table-column>
-          </el-table>
-        </div>
-
-        <!-- AI 分析回放：信号已清空/清仓时，历史解读必须标注为快照，避免误导 -->
-        <div v-if="selectedAnalysis.length > 0" class="analysis-section">
-          <div class="analysis-title">
-            AI 分析回放
-            <el-tag v-if="selectedDateStaleAnalysis" type="warning" size="small" style="margin-left: 8px">
-              历史快照
-            </el-tag>
-          </div>
-          <el-alert
-            v-if="selectedDateStaleAnalysis"
-            type="warning"
-            :closable="false"
-            show-icon
-            style="margin-bottom: 8px"
-            :title="(selectedDateSignals.length === 0 || selectedDateIsEmpty) ? '该交易日已空仓，以下为历史分析快照' : '信号已变更，以下为历史分析快照'"
-            description="仅作回顾参考，不可作为当前持仓依据。"
-          />
-          <div v-for="(a, idx) in selectedAnalysis" :key="idx" class="analysis-card">
-            <div class="analysis-header">
-              <span class="analysis-sector">{{ a.sector_name }} ({{ a.direction === 'BUY' ? '买入' : '卖出' }})</span>
-              <span class="analysis-conf">信心度 {{ safePct(a.confidence) }}%</span>
-            </div>
-            <div class="analysis-text">{{ a.interpretation }}</div>
-            <div v-if="a.risk_factors?.length" class="analysis-risks">
-              <div v-for="(r, ri) in a.risk_factors" :key="ri">- {{ r }}</div>
-            </div>
-            <div v-if="a.suggestion" class="analysis-suggest">建议: {{ a.suggestion }}</div>
-          </div>
-        </div>
-        <div v-else-if="analysisLoading" class="analysis-empty">加载AI分析中...</div>
-        <div v-else-if="selectedDateSignals.length > 0 || selectedDateIsEmpty" class="analysis-empty">该日期暂无AI分析记录</div>
-      </div>
-    </el-dialog>
   </div>
 </template>
 
@@ -194,15 +97,6 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
-// L11：边界值兜底，避免 undefined/NaN 直接显示 NaN%
-function safePct(value: unknown, digits = 0): string {
-  const n = Number(value)
-  return Number.isFinite(n) ? (n * 100).toFixed(digits) : '--'
-}
-function safeNum(value: unknown, digits = 2): string {
-  const n = Number(value)
-  return Number.isFinite(n) ? n.toFixed(digits) : '0.00'
-}
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
 import { HeatmapChart, ScatterChart } from 'echarts/charts'
@@ -210,13 +104,12 @@ import { GridComponent, TooltipComponent, VisualMapComponent, CalendarComponent,
 import { CanvasRenderer } from 'echarts/renderers'
 import dayjs from 'dayjs'
 import { signalApi } from '@/api/signal'
-import { fundApi } from '@/api/fund'
 import { settingsApi } from '@/api/settings'
 import { aiApi } from '@/api/ai'
 import AiAnalysisPanel from '@/components/AiAnalysisPanel.vue'
 import RiskAlertPanel from '@/components/RiskAlertPanel.vue'
 import { useThemeStore } from '@/stores/theme'
-import { useStrategyStore, STRATEGY_OPTIONS } from '@/stores/strategy'
+import { useStrategyStore } from '@/stores/strategy'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import { useTradeCalendar } from '@/composables/useTradeCalendar'
 import { CAL_DATE_FONT, calendarItemStyle, calendarLabelBase, calendarSurfaceColor, calendarCellPalette, calendarEmphasisItemStyle } from '@/utils/calendarStyle'
@@ -237,13 +130,6 @@ const { currentStrategy } = storeToRefs(strategyStore)
 const heatmapPeriod = ref('5d')
 const calendarMonth = ref(dayjs().format('YYYY-MM'))
 const todaySignals = ref<TradeSignal[]>([])
-
-const stats = ref([
-  { label: '总资产', value: '--', icon: 'Wallet', color: 'var(--accent-primary)', bgColor: 'var(--accent-primary-light)' },
-  { label: '今日盈亏', value: '--', icon: 'TrendCharts', color: 'var(--accent-success)', bgColor: 'var(--accent-success-light)' },
-  { label: '累计收益率', value: '--', icon: 'DataLine', color: 'var(--accent-warning)', bgColor: 'var(--accent-warning-light)' },
-  { label: '活跃信号', value: '0', icon: 'Bell', color: 'var(--accent-danger)', bgColor: 'var(--accent-danger-light)' },
-])
 
 const heatmapRawData = ref<any[]>([])
 const sectorNames = ref<string[]>([])
@@ -737,14 +623,32 @@ const calendarOption = computed(() => {
   }
 })
 
-const signalDialogVisible = ref(false)
 const selectedDate = ref('')
 const selectedDateSignals = ref<any[]>([])
 const selectedDateEmptyReason = ref('')
 const selectedAnalysis = ref<any[]>([])
 const analysisLoading = ref(false)
+// 切换策略时四个区块同时进入骨架态，避免旧数据错位闪烁
+const strategySwitching = ref(false)
 
-// 日历 badge 与详情弹窗共用同一套状态判定，避免两处口径不一致
+// 日历选中后，信号卡就地显示该日数据；未选中时显示今日信号
+const displaySignals = computed<TradeSignal[]>(() =>
+  selectedDate.value ? selectedDateSignals.value : todaySignals.value
+)
+const signalCardTitle = computed(() =>
+  selectedDate.value ? `${selectedDate.value} 策略信号` : '今日策略信号'
+)
+function clearSelectedDate() {
+  selectedDate.value = ''
+  selectedDateSignals.value = []
+  selectedAnalysis.value = []
+}
+// 历史信号（日历联动）可能没有 signal_date，用当前选中日期兜底
+function signalDateOf(signal: any): string {
+  return signal?.signal_date || selectedDate.value || dayjs().format('YYYY-MM-DD')
+}
+
+// 日历 badge 与信号卡状态提示共用同一套状态判定，避免两处口径不一致
 const selectedDateStatus = computed<CalendarDayStatus>(() =>
   selectedDate.value ? classifyCalendarDay(selectedDate.value, calendarRecordsByDate.value) : 'empty'
 )
@@ -756,12 +660,28 @@ const selectedDateClearReason = computed(() => {
   const first = selectedDateSignals.value.find(isClearSignal)
   return String(first?.reason || '').replace(/^[^:]*:\s*/, '')
 })
-// 是否处于"有历史AI分析，但信号已清空、空仓或已清仓"的状态
-const selectedDateStaleAnalysis = computed(
-  () => selectedAnalysis.value.length > 0
-    && (selectedDateSignals.value.length === 0 || selectedDateIsEmpty.value || selectedDateIsClear.value)
-)
-
+const selectedDateStatusTitle = computed(() => {
+  switch (selectedDateStatus.value) {
+    case 'empty': return '该交易日空仓'
+    case 'clear': return '已清仓'
+    case 'build': return '已建仓'
+    case 'rebalance': return '持仓调整'
+    case 'stable': return '持仓稳定'
+    default: return ''
+  }
+})
+const selectedDateStatusDesc = computed(() => {
+  switch (selectedDateStatus.value) {
+    case 'empty': return selectedDateEmptyReason.value || '当日未生成任何持仓信号（可能为市场转弱触发空仓，或信号已重新计算）。'
+    case 'clear': return selectedDateSignals.value.length === 0
+      ? '前一交易日有持仓，当日无新信号，持仓已离场'
+      : `当日信号为清仓卖出，持仓已全部离场（${selectedDateClearReason.value}）`
+    case 'build': return `前一交易日空仓，当日新增持仓（${selectedDateSignals.value[0]?.reason || ''}）`
+    case 'rebalance': return '与上一交易日相比，持仓板块、方向或仓位发生调整'
+    case 'stable': return '与上一交易日的板块、方向与仓位完全一致，未发生调仓'
+    default: return ''
+  }
+})
 async function handleCalendarClick(params: any) {
   if (params.data) {
     const date = params.data[0]
@@ -790,7 +710,8 @@ async function handleCalendarClick(params: any) {
       }
     } catch { /* ignore */ }
     analysisLoading.value = false
-    signalDialogVisible.value = true
+    // 不弹框：数据已写入 selectedDateSignals / selectedAnalysis，
+    // 信号卡与 AI 分析卡通过 computed / props 就地联动展示。
   }
 }
 
@@ -801,17 +722,9 @@ let dashboardDisposed = false
 onMounted(async () => {
   const seq = ++dashboardRequestSeq
   try {
-    const summary = await fundApi.getAccountSummary()
-    if (seq !== dashboardRequestSeq || dashboardDisposed) return
-    stats.value[0].value = `¥${safeNum((Number(summary.total_assets) || 0) / 10000)}万`
-    stats.value[1].value = `¥${safeNum(summary.today_pnl, 0)}`
-    stats.value[2].value = `${safePct(summary.cumulative_return, 2)}%`
-  } catch { /* empty */ }
-  try {
     const signals = await signalApi.getTodaySignals(currentStrategy.value)
     if (seq !== dashboardRequestSeq || dashboardDisposed) return
     todaySignals.value = signals
-    stats.value[3].value = String(signals.length)
   } catch { /* empty */ }
   loadHeatmapData()
   loadCalendarData()
@@ -848,11 +761,20 @@ async function loadCalendarData() {
 }
 
 watch(currentStrategy, async () => {
+  // 四个区块同时进入骨架态：热力图、信号卡、日历、AI 面板
+  // 切换策略时清除旧选中日期，避免历史日期数据挂到新策略上造成错位
+  strategySwitching.value = true
+  clearSelectedDate()
+  // loadHeatmapData 内部递增 dashboardRequestSeq：先等它启动并拿到最新序号
+  const heatmapPromise = loadHeatmapData()
+  const seq = dashboardRequestSeq
   loadCalendarData()
   try {
-    todaySignals.value = await signalApi.getTodaySignals(currentStrategy.value)
-    stats.value[3].value = String(todaySignals.value.length)
+    const signals = await signalApi.getTodaySignals(currentStrategy.value)
+    if (seq === dashboardRequestSeq && !dashboardDisposed) todaySignals.value = signals
   } catch { /* empty */ }
+  await heatmapPromise
+  if (seq === dashboardRequestSeq) strategySwitching.value = false
 })
 watch(calendarMonth, () => loadCalendarData())
 </script>
@@ -917,8 +839,36 @@ watch(calendarMonth, () => loadCalendarData())
     align-items: center;
 
     .meta-tag {
-      color: var(--accent-primary);
+      color: var(--accent-primary-text);
       font-weight: 500;
+    }
+
+    .meta-tag-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      text-decoration: none;
+      cursor: pointer;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--accent-primary-light);
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+
+      /* 跳转指示图标：默认半透明，hover 时完全显现，避免下划线这种干扰视觉的提示 */
+      &::after {
+        content: '↗';
+        font-size: 11px;
+        line-height: 1;
+        opacity: 0.55;
+      }
+
+      &:hover {
+        color: var(--accent-primary-hover);
+        background: var(--accent-primary-light);
+        &::after { opacity: 1; }
+      }
+
+      &:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
     }
   }
 }
@@ -936,6 +886,60 @@ watch(calendarMonth, () => loadCalendarData())
     color: var(--text-tertiary);
     font-size: 13px;
   }
+
+  .empty-hint {
+    color: var(--text-tertiary);
+    font-size: var(--m-fs-tiny);
+  }
+}
+
+.signal-status-hint {
+  margin-bottom: 8px;
+}
+
+.calendar-selected-hint {
+  /* 辅助提示文字：桌面走 S 档 11px，移动走 --m-fs-tiny；链接色用 --accent-primary-text */
+  font-size: 11px;
+  color: var(--accent-primary-text);
+}
+
+.date-tag {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+/* 骨架屏统一视觉：颜色引用 EP 的 --el-skeleton-color/--el-skeleton-to-color，
+   动画用 EP 的 el-skeleton-loading 关键帧，与 el-skeleton 组件完全一致。
+   图表骨架用普通 div 而非 el-skeleton-item，避免 EP 内部行盒造成 5~16px 高度偏差。 */
+.signal-list :deep(.el-skeleton) {
+  padding: 0;
+  min-height: 320px;
+}
+
+.chart-skeleton {
+  display: block;
+  width: 100%;
+  border-radius: 4px;
+  /* 直接用 EP skeleton 的底层变量（--el-skeleton-color 定义在 .el-skeleton 上，普通 div 取不到） */
+  background: linear-gradient(
+    90deg,
+    var(--el-fill-color) 25%,
+    var(--el-fill-color-darker) 37%,
+    var(--el-fill-color) 63%
+  );
+  background-size: 400% 100%;
+  animation: el-skeleton-loading 1.4s ease infinite;
+}
+.heatmap-skeleton-block { height: var(--chart-h-lg); }
+.calendar-skeleton-block { height: var(--chart-h-lg); }
+@media (max-width: 768px) {
+  .heatmap-skeleton-block { height: var(--chart-h-md); }
+  .calendar-skeleton-block { height: var(--chart-h-md); }
+}
+@media (max-width: 480px) {
+  .calendar-skeleton-block { height: 280px; }
+  /* 移动端信号卡是紧凑空状态条（约 114px），骨架不能用桌面 320px */
+  .signal-list :deep(.el-skeleton) { min-height: 58px; }
 }
 
 @media (max-width: 1024px) {
@@ -948,7 +952,6 @@ watch(calendarMonth, () => loadCalendarData())
 }
 
 @media (max-width: 768px) {
-  .stat-grid { gap: 12px; }
   .heatmap-chart { height: var(--chart-h-md); }
   .signal-list { max-height: 240px; }
   /* 34px 格子 × 6 行 = 204 + top 18 + 星期头 18 + 色阶 20 ≈ 260 */
@@ -978,138 +981,25 @@ watch(calendarMonth, () => loadCalendarData())
     }
   }
 
+  /* 移动端无信号：横向紧凑条，不再用大图标 + 空白占满整卡 */
   .signal-empty {
-    padding: 20px 0;
-    p { font-size: 11px; }
+    flex-direction: row;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+
+    .el-icon { flex-shrink: 0; }
+    .empty-hint { flex-basis: 100%; padding-left: 22px; }
+    p { font-size: 12px; }
   }
 
-  .signal-dialog-body { padding: 0; }
-  .analysis-section { margin-top: 10px; padding-top: 8px; }
-  .analysis-title { font-size: 12px; margin-bottom: 6px; }
-  .analysis-card { margin-bottom: 8px; padding: 8px; }
-  .analysis-header { margin-bottom: 4px; }
-}
-
-.signal-dialog-body {
-  padding: 16px;
-}
-.analysis-section {
-  margin-top: 16px;
-  border-top: 1px solid var(--border-secondary);
-  padding-top: 12px;
-}
-.analysis-title {
-  font-weight: 600;
-  font-size: 14px;
-  margin-bottom: 10px;
-}
-.analysis-card {
-  margin-bottom: 12px;
-  padding: 10px;
-  background: var(--bg-tertiary);
-  border-radius: 8px;
-}
-.analysis-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 6px;
-}
-.analysis-sector {
-  font-weight: 600;
-}
-.analysis-conf {
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-.analysis-text {
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-.analysis-risks {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--accent-danger);
-}
-.analysis-suggest {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--accent-primary);
-}
-.analysis-empty {
-  margin-top: 16px;
-  text-align: center;
-  color: var(--text-tertiary);
-  font-size: 13px;
-}
-
-/* ─── 手机端信号列表（替代五列表格） ─── */
-.m-signal-list {
-  list-style: none;
-  margin: 0 0 8px;
-  padding: 0;
-}
-
-.m-signal-row {
-  padding: 7px 0;
-  border-bottom: 1px solid var(--border-subtle);
-
-  &:last-child { border-bottom: none; }
-}
-
-.m-row-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-
-  .m-row-name {
-    font-weight: 600;
-    color: var(--text-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-
-.m-row-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 3px;
-  font-size: 10px;
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-}
-
-/* ─── 手机端：热力图/日历降高，弹窗内容靠边 ─── */
-@media (max-width: 480px) {
-  .stat-grid { gap: 8px; }
-  .analysis-text { font-size: 12px; }
-  .analysis-risks, .analysis-suggest { font-size: 11px; }
-  .analysis-empty { font-size: 11px; margin-top: 10px; }
-}
-</style>
-
-<style lang="scss">
-.signal-dialog .el-dialog__body {
-  padding: 0 !important;
-  max-height: min(75vh, 600px);
-  overflow-y: auto;
-}
-.signal-dialog .el-dialog {
-  max-height: 80vh;
-  display: flex;
-  flex-direction: column;
-}
-.signal-dialog .el-dialog__header {
-  flex-shrink: 0;
-}
-.signal-dialog .el-dialog__body {
-  flex: 1;
-  overflow-y: auto;
-  min-height: 0;
+  .signal-status-hint :deep(.el-alert__description) { font-size: var(--m-fs-tiny); }
+  .calendar-selected-hint { flex-basis: 100%; font-size: var(--m-fs-tiny); }
+  .signal-empty { font-size: var(--m-fs-body); }
+  .signal-empty p { font-size: var(--m-fs-body); }
 }
 </style>
