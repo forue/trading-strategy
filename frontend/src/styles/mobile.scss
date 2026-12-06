@@ -1,12 +1,242 @@
 /* ═══════════════════════════════════════════════════════
-   移动端独立样式层（仅作用于 ≤480px）
+   移动端全局规范（唯一来源）
    设计前提：手机上 12px 正文即为常规字号，14px 属于大号，
    因此本层重新定义字号尺度、间距节奏与组件形态，不再是桌面端等比缩放。
-   ┌ 桌面端（>480px）完全不受本文件影响
-   └ 页面级结构重排写在各页面 scoped 样式内，本文件只负责外壳与通用组件
+
+   两级断点职责（不得在 index.scss 或页面 scoped 重复定义）：
+   - ≤768px：布局重排（侧栏隐藏、底部标签、两行头部、卡片基础间距）
+   - ≤480px：视觉密度（字号/间距令牌、EP 控件规格、弹层尺寸）
+   桌面端（>768px）完全不受本文件影响。
    ═══════════════════════════════════════════════════════ */
 
+/* ───────────────────────────────────────────────────────
+   ≤768px：布局重排（手机 + 平板）
+   ─────────────────────────────────────────────────────── */
+@media (max-width: 768px) {
+  /* 页面外壳令牌：480 段只覆盖密度，不覆盖页面 padding。
+     .page-context 嵌在 .page-content 内，水平 padding 必须为 0，
+     否则标题左边界 = 页面 padding × 2，与卡片不对齐。 */
+  :root {
+    --m-page-pad-x: 16px;
+    --m-page-pad-top: 8px;
+    --m-page-pad-bottom: 24px;
+    /* 控件/分段高度对手机与平板一致，字号在 480 段再收紧 */
+    --m-tap: 32px;
+    --m-seg-h: var(--m-tap);
+    --m-seg-pad-x: 8px;
+    --m-seg-fs: 12px;
+  }
+
+  .sidebar { display: none; }
+  .app-container { flex-direction: column; }
+  .main-content { width: 100%; }
+  .hide-tablet { display: none; }
+
+  /* ─── 移动端筛选卡（与策略回测卡片同款布局规则） ───
+     卡片头只放标题 + 标签/紧凑按钮，筛选控件在下方按「label 左置固定 80px
+     + 控件占满横排」排列，日期两段合并一行，主操作按钮全宽。
+     各页面复用这套全局类，不再各自写一套 grid/堆叠样式。 */
+  .m-filter-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 12px;
+    /* 与下方提示文案（el-alert / 统计区）拉开间距 */
+    margin-bottom: 14px;
+
+    .m-filter-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+
+      > label {
+        flex: 0 0 80px;
+        font-size: 12px;
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      > .el-select,
+      > .el-input-number,
+      > .el-date-editor { flex: 1 1 auto; min-width: 0; width: auto; }
+    }
+
+    .m-filter-range {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+
+      .el-date-editor { flex: 1 1 auto; min-width: 0; width: auto; }
+      > span { flex: 0 0 auto; font-size: 12px; color: var(--text-tertiary); }
+    }
+
+    .m-filter-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+
+      .el-button {
+        /* 所有按钮等宽：复盘「查询/回填」、回放「加载/自动播放」等成组按钮
+           必须一样宽，主按钮不再独占整行（单按钮时自然占满） */
+        flex: 1 1 0;
+        min-width: 0;
+        margin-left: 0;
+        white-space: nowrap;
+      }
+    }
+  }
+
+  /* 卡片头紧凑：标题左 + 标签/按钮右同一行，22px 小控件 */
+  .page-card.m-filter-card {
+    .card-header {
+      flex-wrap: nowrap;
+      gap: 6px;
+      padding-bottom: 0;
+      border-bottom: 0;
+      .card-title { flex: 0 0 auto; font-size: 14px; white-space: nowrap; }
+    }
+    .m-filter-head-right {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: nowrap;
+      gap: 6px;
+      min-width: 0;
+
+      .el-tag {
+        flex: 0 1 auto;
+        min-width: 0;
+        height: 22px;
+        line-height: 20px;
+        padding: 0 6px;
+        font-size: 10px;
+        white-space: nowrap;
+      }
+      .el-button {
+        flex: 0 0 auto;
+        width: auto;
+        height: 22px;
+        min-height: 22px;
+        margin-left: 0;
+        padding: 0 8px;
+        font-size: 11px;
+        white-space: nowrap;
+      }
+    }
+  }
+
+  .bottom-tabs {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    column-gap: 8px;
+    width: 100%;
+    flex: 0 0 56px;
+    order: 2;
+  }
+
+  /* 两行 grid：第一行标题/用户，第二行策略/工具 */
+  .page-context {
+    min-height: 0;
+    padding: 0 0 4px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-areas: 'title user' 'tools tools';
+    align-items: center;
+    gap: 8px 12px;
+
+    .context-left {
+      grid-area: title;
+      align-self: center;
+      h1 { font-size: 17px; }
+    }
+    .context-sub { display: none; }
+    .context-actions {
+      display: contents;
+      .context-tools {
+        grid-area: tools;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        width: 100%;
+        gap: 6px;
+        .context-strategy-select { margin-right: auto; }
+      }
+      .context-user { grid-area: user; justify-self: end; }
+    }
+  }
+
+  .page-content {
+    /* 顶部留白由 MainLayout.vue 的 .mobile-top-bar padding-top 承担（见该文件说明） */
+    padding: 0 var(--m-page-pad-x) var(--m-page-pad-bottom);
+    overflow-x: hidden;
+  }
+
+  .page-card {
+    padding: 16px;
+    margin-bottom: 16px;
+    .card-header { margin-bottom: 12px; padding-bottom: 12px; flex-wrap: wrap; }
+  }
+  .page-section { margin-top: 16px; }
+
+  .stat-grid { gap: 12px; margin-bottom: 16px; }
+  .stat-card { padding: 14px; }
+  .stat-card .stat-body .stat-value { font-size: 20px; }
+
+  .ai-sidebar { width: 100%; }
+
+  /* .mobile-sub-nav 的默认 display:none 与移动端 display:flex 成对定义在
+     MainLayout.vue 的 scoped 样式内（scoped 优先级会压过这里的全局规则） */
+
+  .el-form--inline {
+    flex-wrap: wrap;
+    .el-form-item {
+      .el-date-picker,
+      .el-date-editor--daterange,
+      .el-date-editor--date,
+      .el-select { max-width: 280px; }
+    }
+  }
+
+  /* 日期区间弹层：单列堆叠 + 限制在视口内 */
+  .el-date-range-picker,
+  .el-picker-panel.el-date-range-picker {
+    max-width: calc(100vw - 24px);
+    .el-picker-panel__body { flex-direction: column; }
+    .el-date-range-picker__content { width: 100%; box-sizing: border-box; }
+  }
+
+  .responsive-table {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 分段选择器：手机/平板统一 --m-seg-h，桌面 S 档已在 769px 以上隔离 */
+  .el-radio-group .el-radio-button .el-radio-button__inner {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    height: var(--m-seg-h);
+    padding: 0 var(--m-seg-pad-x);
+    font-size: var(--m-seg-fs);
+    line-height: 1;
+    text-align: center;
+  }
+}
+
+/* ───────────────────────────────────────────────────────
+   ≤480px：视觉密度（手机）
+   ─────────────────────────────────────────────────────── */
 @media (max-width: 480px) {
+  .hide-mobile { display: none; }
+
   /* ─── 移动端字号与间距令牌 ─── */
   :root {
     --m-fs-title: 17px;    /* 页面标题 */
@@ -17,39 +247,14 @@
     --m-fs-kpi: 18px;      /* 数值指标 */
     --m-gap: 8px;          /* 卡片间距 */
     --m-pad: 10px;         /* 卡片内边距 */
-    /* 控件高度统一 32：36 那一档比桌面（32）还大，整屏控件都显得发胖，
-       主次只能靠字号/字重区分。改回 32 后手机与桌面同规格，视觉层级交给颜色与字重。 */
-    --m-tap: 32px;
-    --m-seg-h: var(--m-tap);   /* 分段选择器（多选一）高度 */
-    --m-seg-pad-x: 8px;        /* 分段选择器水平内边距 */
-    --m-seg-fs: var(--m-fs-body); /* 分段选择器字号 */
+    /* 控件高度/分段规格由 ≤768 段定义，这里只把分段字号收到正文档 */
+    --m-seg-fs: var(--m-fs-body);
   }
 
   /* ─── 外壳：压缩标题区，隐藏营销型副标题 ─── */
+  /* 布局由 ≤768 段统一定义，这里只收紧标题字距 */
   .page-context {
-    /* 手机没有浏览器边框，12px 是标题与状态栏/顶部的可读下限 */
-    padding: 12px 10px 0;
-    gap: 6px;
-    flex-direction: column;
-    align-items: stretch;
-
-    .context-left {
-      h1 { font-size: var(--m-fs-title); letter-spacing: -.02em; line-height: 1.25; }
-      /* 手机端省略描述性副标题，把首屏高度让给内容 */
-      .context-sub { display: none; }
-    }
-
-    .context-actions {
-      width: 100%;
-      max-width: 100%;
-      gap: 6px;
-      flex-wrap: nowrap;
-      justify-content: space-between;
-      overflow-x: auto;
-      scrollbar-width: none;
-
-      &::-webkit-scrollbar { display: none; }
-    }
+    .context-left h1 { letter-spacing: -.02em; line-height: 1.25; }
   }
 
   .context-chip {
@@ -63,12 +268,8 @@
     height: var(--m-tap);
   }
 
-  .page-content {
-    /* 顶部留 --m-pad：原先为 0，页面第一张卡片直接顶在标题栏下边框上 */
-    padding: var(--m-pad) 10px 12px;
-    font-size: var(--m-fs-body);
-    overflow-x: hidden;
-  }
+  /* padding 由 ≤768 段的 --m-page-pad-* 统一定义，这里只收字号 */
+  .page-content { font-size: var(--m-fs-body); }
 
   /* ─── 卡片：更薄的边框与更紧的留白 ─── */
   .page-card {
@@ -251,8 +452,33 @@
   .el-date-editor--daterange {
     width: 100% !important;
 
-    .el-range-input { font-size: var(--m-fs-body); }
+    .el-range-input { width: 40%; font-size: var(--m-fs-body); }
     .el-range-separator { font-size: var(--m-fs-tiny); padding: 0 2px; }
+  }
+
+  /* 日期区间弹层：单列堆叠 + 限制在视口内，避免双日历横向溢出 */
+  .el-picker-panel.el-date-range-picker {
+    width: min(360px, calc(100vw - 24px));
+    min-width: auto;
+    left: 12px;
+    right: auto;
+
+    .el-picker-panel__body-wrapper,
+    .el-picker-panel__body {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow-x: hidden;
+    }
+    .el-date-range-picker__content {
+      width: 100%;
+      padding: 6px 8px;
+      box-sizing: border-box;
+      .el-date-range-picker__header { margin: 2px 0; }
+      .el-picker-panel__icon-btn { margin: 0 4px; }
+    }
+    .el-date-table { width: 100%; th, td { padding: 0; height: 32px; } }
+    .el-date-range-picker__time-header { padding: 6px 8px; }
   }
 
   /* ─── Element Plus 通用控件：统一一档，主次靠字重而非尺寸 ─── */
@@ -287,27 +513,6 @@
     .el-alert__title { font-size: var(--m-fs-sub); line-height: 1.4; }
     .el-alert__description { font-size: var(--m-fs-tiny); line-height: 1.45; margin: 2px 0 0; }
     .el-alert__icon { font-size: 14px; }
-  }
-
-  /* ─── 分段选择（多选一）：唯一规格 ───
-     原先 4 处各写一套（height 32 / 24，padding-y 5 / 6，line-height 18 / 22，font-size 11 / 12），
-     同一控件换页面就变高、文字固定偏上 1–4px。现在只允许改这一处：
-     高度靠 flex 居中，不写 line-height 与 padding-y。
-     选择器写三层 (0,3,0)，因为 EP 自带两条更靠后的规则会反压：
-     .el-radio-button__inner（0,1,0，padding 8/15）
-     .el-radio-button--small .el-radio-button__inner（0,2,0，padding 5/11） */
-  .el-radio-group .el-radio-button .el-radio-button__inner {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    /* index.scss 的 .card-header/.filter-row 把分段选择器压到 S 档 24px，
-       移动端必须强制回 --m-seg-h(32)，与同文件高度收敛同理用 !important。 */
-    height: var(--m-seg-h) !important;
-    padding: 0 var(--m-seg-pad-x);
-    font-size: var(--m-seg-fs);
-    line-height: 1;
-    text-align: center;
   }
 
   /* 等分模式：容器加 class="fill"，选项按容器宽度均分。
@@ -466,7 +671,7 @@
   .el-select__wrapper,
   .el-input__wrapper,
   .el-date-editor { box-sizing: border-box; min-height: var(--m-tap) !important; }
-  .el-range-separator { font-size: 11px !important; }
+  .el-range-separator { font-size: var(--m-fs-tiny) !important; }
   .el-form-item__label { font-size: 11px !important; }
   .el-checkbox__label { font-size: 12px !important; }
   .el-radio__label { font-size: 12px !important; }
@@ -482,16 +687,4 @@
   .el-descriptions__label,
   .el-descriptions__content { font-size: 11px !important; }
   .el-empty__description p { font-size: 11px !important; }
-}
-
-/* 768 以下的平板段：只处理容器不溢出，不改变视觉密度 */
-@media (max-width: 768px) {
-  .page-content { overflow-x: hidden; }
-
-  .responsive-table {
-    width: 100%;
-    max-width: 100%;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-  }
 }

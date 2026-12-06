@@ -11,7 +11,7 @@
           :aria-label="sidebarCollapsed ? '展开导航' : '收起导航'"
           @click="sidebarCollapsed = !sidebarCollapsed"
         >
-          <el-icon :size="16"><Fold v-if="!sidebarCollapsed" /><Expand v-else /></el-icon>
+          <AppIcon :name="sidebarCollapsed ? 'panel-right' : 'panel-left'" :size="18" />
         </button>
       </div>
 
@@ -46,39 +46,41 @@
             <div class="context-actions">
               <!-- 不用 el-tooltip 包裹 select：浮层会遮挡下拉列表。副标题已说明用途，
                    这里用原生 title 提供悬停提示，不产生额外浮层 -->
-              <el-select
-                v-model="strategyStore.currentStrategy"
-                size="small"
-                class="context-strategy-select"
-                title="全局策略：切换后各页面按所选策略刷新"
-              >
-                <el-option v-for="o in STRATEGY_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-              </el-select>
+              <div class="context-tools">
+                <el-select
+                  v-model="strategyStore.currentStrategy"
+                  size="small"
+                  class="context-strategy-select"
+                  title="全局策略：切换后各页面按所选策略刷新"
+                >
+                  <el-option v-for="o in STRATEGY_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+                </el-select>
 
-              <button
-                class="context-icon"
-                :title="theme.mode === 'light' ? '切换深色模式' : '切换浅色模式'"
-                :aria-label="theme.mode === 'light' ? '切换深色模式' : '切换浅色模式'"
-                @click="theme.toggle()"
-              >
-                <el-icon :size="18"><Sunny v-if="theme.mode === 'dark'" /><Moon v-else /></el-icon>
-              </button>
-
-              <el-badge :is-dot="signalStore.currentSignals.length > 0">
-                <button class="context-icon" title="交易信号" aria-label="交易信号" @click="viewSignals">
-                  <el-icon :size="18"><Bell /></el-icon>
+                <button
+                  class="context-icon"
+                  :title="theme.mode === 'light' ? '切换深色模式' : '切换浅色模式'"
+                  :aria-label="theme.mode === 'light' ? '切换深色模式' : '切换浅色模式'"
+                  @click="theme.toggle()"
+                >
+                  <AppIcon :name="theme.mode === 'dark' ? 'sun' : 'moon'" :size="20" />
                 </button>
-              </el-badge>
 
-              <button class="context-icon" title="AI 投研助手" aria-label="AI 投研助手" @click="toggleAiSidebar">
-                <el-icon :size="18"><ChatDotRound /></el-icon>
-              </button>
+                <div class="context-icon-wrap">
+                  <button class="context-icon" title="交易信号" aria-label="交易信号" @click="viewSignals">
+                    <AppIcon name="bell" :size="20" />
+                  </button>
+                  <span v-if="signalStore.currentSignals.length > 0" class="context-dot" aria-hidden="true" />
+                </div>
 
-              <el-dropdown @command="handleCommand" trigger="click">
+                <button class="context-icon" title="AI 投研助手" aria-label="AI 投研助手" @click="toggleAiSidebar">
+                  <AppIcon name="chat" :size="20" />
+                </button>
+              </div>
+
+              <el-dropdown class="context-user" @command="handleCommand" trigger="click">
                 <button class="user-btn" title="用户菜单" aria-label="用户菜单">
-                  <el-icon :size="16"><User /></el-icon>
+                  <AppIcon name="user" :size="18" />
                   <span class="user-name">{{ userStore.userInfo?.username || '用户' }}</span>
-                  <el-icon :size="12"><ArrowDown /></el-icon>
                 </button>
                 <template #dropdown>
                   <el-dropdown-menu>
@@ -117,7 +119,7 @@
           aria-label="展开顶部快捷菜单"
           @click="expandTopBar"
         >
-          <el-icon><ArrowDown /></el-icon>
+          <AppIcon name="chevron-down" :size="18" />
         </button>
 
         <router-view />
@@ -133,22 +135,14 @@
         class="bottom-tab"
         :class="{ 'is-active': tab.active }"
       >
-        <el-icon><component :is="tab.icon" /></el-icon>
+        <AppIcon :name="tab.appIcon" :size="22" />
         <span>{{ tab.short }}</span>
       </router-link>
     </nav>
 
-    <!-- AI 浮层：桌面 640px / 移动全屏（宽度不可压缩，避免图表显示不完整） -->
+    <!-- AI 浮层：桌面 640px / 移动全屏；顶部栏与关闭交互由 ChatAssistant 自管 -->
     <div class="ai-sidebar" :class="{ open: aiSidebarOpen }">
-      <div class="ai-sidebar-header">
-        <span>AI 投研助手</span>
-        <button class="btn-ghost" aria-label="关闭 AI 助手" @click="aiSidebarOpen = false">
-          <el-icon :size="16"><Close /></el-icon>
-        </button>
-      </div>
-      <div class="ai-sidebar-content">
-        <ChatAssistant />
-      </div>
+      <ChatAssistant @close="aiSidebarOpen = false" />
     </div>
     <div class="ai-sidebar-mask" :class="{ visible: aiSidebarOpen }" @click="aiSidebarOpen = false" />
 
@@ -160,9 +154,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  ChatDotRound, Close, Sunny, Moon, Bell, SwitchButton, Fold, Expand, User, ArrowDown,
-} from '@element-plus/icons-vue'
+import { SwitchButton } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { useSignalStore } from '@/stores/signal'
 import { useThemeStore } from '@/stores/theme'
@@ -170,6 +162,7 @@ import { useStrategyStore, STRATEGY_OPTIONS } from '@/stores/strategy'
 import { usePermissionStore } from '@/stores/permission'
 import ChatAssistant from '@/components/ChatAssistant.vue'
 import ReplayTaskCard from '@/components/ReplayTaskCard.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -209,6 +202,7 @@ watch(() => route.path, () => {
 })
 
 interface NavItem { path: string; label: string; short: string; icon: string }
+type AppIconName = 'grid' | 'sliders' | 'bell' | 'chart' | 'wallet'
 
 // 全量导航（含后台管理 3 项），按业务域分组；实际渲染时按账号权限过滤
 const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
@@ -264,20 +258,21 @@ const navGroups = computed(() =>
 const allNavItems = computed<NavItem[]>(() => navGroups.value.flatMap(group => group.items))
 
 // 底部标签按业务域聚合；系统/账号类功能收进右上角账号下拉；AI 只用顶部全局图标
-interface BottomTab { path: string; short: string; icon: string; paths: string[] }
+interface BottomTab { path: string; short: string; icon: string; appIcon: AppIconName; paths: string[] }
 interface ResolvedTab extends BottomTab { to: string; items: NavItem[]; active: boolean }
 
 const MOBILE_TABS: BottomTab[] = [
-  { path: '/', short: '工作台', icon: 'DataBoard', paths: ['/'] },
-  { path: '/strategy', short: '策略', icon: 'Setting', paths: ['/strategy', '/strategy-workshop'] },
-  { path: '/signals', short: '信号', icon: 'Bell', paths: ['/signals'] },
+  { path: '/', short: '工作台', icon: 'DataBoard', appIcon: 'grid', paths: ['/'] },
+  { path: '/strategy', short: '策略', icon: 'Setting', appIcon: 'sliders', paths: ['/strategy', '/strategy-workshop'] },
+  { path: '/signals', short: '信号', icon: 'Bell', appIcon: 'bell', paths: ['/signals'] },
   {
     path: '/review',
     short: '分析',
     icon: 'DataAnalysis',
+    appIcon: 'chart',
     paths: ['/review', '/factor-analysis', '/factor-ranking', '/data-replay', '/stock-sense'],
   },
-  { path: '/fund', short: '资金', icon: 'Wallet', paths: ['/fund'] },
+  { path: '/fund', short: '资金', icon: 'Wallet', appIcon: 'wallet', paths: ['/fund'] },
 ]
 const ACCOUNT_MENU_PATHS = [
   '/monitor', '/settings', '/admin/users', '/admin/permissions', '/admin/features',
@@ -309,6 +304,11 @@ function toggleAiSidebar() {
   aiSidebarOpen.value = !aiSidebarOpen.value
 }
 
+// 浮层打开时锁定页面滚动，避免移动端背景横向滑动导致对话看起来"跑出屏幕"
+watch(aiSidebarOpen, (open) => {
+  document.body.style.overflow = open ? 'hidden' : ''
+})
+
 function viewSignals() {
   signalStore.clearSignals()
   router.push('/signals')
@@ -337,23 +337,33 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('resize', updateCompact)
   pageContentRef.value?.removeEventListener('scroll', onPageScroll)
+  document.body.style.overflow = ''
   signalStore.disconnectWebSocket()
 })
 </script>
 
 <style lang="scss" scoped>
 /* 顶部区在滚动容器内：移动端随内容滚出视野，桌面 sticky 常驻。
-   不再改变 .page-content 几何，避免轻微溢出的页面滚动位置被反复钳制 */
+   不再改变 .page-content 几何，避免轻微溢出的页面滚动位置被反复钳制。
+   padding-top 放在这里而不是 .page-content：sticky 元素只能贴在滚动容器的
+   content box 顶部，若页面留 padding-top，滚动内容会从顶部栏上方透出形成镂空。 */
 .mobile-top-bar {
   position: sticky;
   top: 0;
   z-index: 5;
+  padding-top: 24px;
   background: var(--bg-primary);
 }
 .mobile-top-bar-handle { display: none; }
 
 @media (max-width: 768px) {
-  .mobile-top-bar { position: static; }
+  /* 移动端随内容滚出视野：position 与桌面 sticky 成对定义在组件内，
+     不能交给全局样式（scoped 的 .mobile-top-bar 优先级更高会压过全局规则） */
+  .mobile-top-bar {
+    position: static;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
 
   /* 贴右侧边缘，避免盖住页面中间内容 */
   .mobile-top-bar-handle {
@@ -386,92 +396,94 @@ onUnmounted(() => {
 }
 
 .context-strategy-select {
-  width: 130px;
-  margin-right: 4px;
+  width: fit-content;
+  min-width: 88px;
+  flex: 0 0 auto;
+  margin-right: 8px;
+
+  :deep(.el-select__wrapper) {
+    min-height: 30px;
+    width: auto;
+    border-radius: 999px;
+    background: transparent;
+    box-shadow: none !important;
+    border: 1px solid var(--border-primary);
+    padding: 0 14px;
+    justify-content: center;
+    gap: 0;
+    transition: border-color var(--dur-fast) var(--ease);
+
+    &:hover, &.is-focused { border-color: var(--accent-primary); box-shadow: none !important; }
+  }
+  :deep(.el-select__selection) { margin-inline: auto; }
+  :deep(.el-select__selected-item) { font-size: 13px; font-weight: 500; color: var(--text-primary); white-space: nowrap; text-align: center !important; }
+  :deep(.el-select__selected-item .el-select__placeholder),
+  :deep(.el-select__selected-item span) { width: 100%; text-align: center !important; }
+  :deep(.el-select__caret) { display: none; }
 }
 
 .user-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px 5px 8px;
-  border-radius: var(--radius-sm);
+  height: 30px;
+  max-width: 114px; /* 三个图标宽（34×3 + 6×2），移动端仍能显示用户名 */
+  margin-left: 6px;
+  padding: 0 12px;
   border: 1px solid var(--border-primary);
-  background: var(--bg-tertiary);
+  border-radius: 999px;
+  background: transparent;
   color: var(--text-primary);
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-  font-size: 13px;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  font-size: 12px;
   font-family: var(--font-sans);
 
-  &:hover {
-    background: var(--bg-hover);
-    border-color: var(--accent-primary);
-    color: var(--accent-primary);
-  }
+  &:hover { border-color: var(--accent-primary); color: var(--accent-primary); }
 
   .user-name {
-    max-width: 100px;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 }
 
-/* 同组页面子导航：桌面由侧栏承担，移动端与底部标签组成两层导航 */
+/* 同组页面子导航：桌面由侧栏承担，移动端与底部标签组成两层导航。
+   与 .mobile-top-bar 同理：默认 display:none 与移动端 display:flex 必须成对写在
+   scoped 内，迁到全局会被这里的 (0,2,0) 规则压过导致子标签整体消失。 */
 .mobile-sub-nav { display: none; }
 
 @media (max-width: 768px) {
-  .user-btn .user-name { display: none; }
   .mobile-top-bar-handle { display: flex; }
 
   .mobile-sub-nav {
     display: flex;
     flex-shrink: 0;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 20px;
+    padding: 0 16px;
     overflow-x: auto;
     scrollbar-width: none;
-    border-bottom: 1px solid var(--border-primary);
-    background: var(--bg-surface);
-
     &::-webkit-scrollbar { display: none; }
 
     .mobile-sub-tab {
       flex: 0 0 auto;
-      min-height: 32px;
-      padding: 0 12px;
-      border: 1px solid var(--border-primary);
-      border-radius: 16px;
-      color: var(--text-secondary);
-      font-size: 12px;
-      line-height: 30px;
+      padding: 4px 0;
+      font-size: 13px;
+      line-height: 1.4;
+      color: var(--text-tertiary);
       text-decoration: none;
       white-space: nowrap;
-      transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+      transition: color var(--dur-fast) var(--ease);
 
-      &.is-active {
-        border-color: var(--accent-primary);
-        color: var(--accent-primary);
-        font-weight: 600;
-      }
-
-      &:focus-visible { border-color: var(--accent-primary); }
+      &.is-active { color: var(--accent-primary); font-weight: 600; }
+      &:focus-visible { color: var(--accent-primary); }
     }
   }
 }
 
 @media (max-width: 480px) {
-  .context-strategy-select { width: 110px; }
-
-  .mobile-sub-nav {
-    padding: 6px 10px;
-
-    .mobile-sub-tab {
-      min-height: var(--m-tap);
-      font-size: var(--m-fs-body);
-      line-height: calc(var(--m-tap) - 2px);
-    }
-  }
+  .context-strategy-select :deep(.el-select__wrapper) { padding: 0 12px; min-width: 88px; }
+  .user-btn { max-width: 114px; padding: 0 10px; }
 }
 </style>
