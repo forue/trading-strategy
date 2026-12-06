@@ -2,7 +2,7 @@
   <div class="dashboard">
     <div class="dashboard-grid">
       <!-- Heatmap -->
-      <div class="page-card heatmap-card" v-loading="heatmapLoading && !strategySwitching">
+      <div class="page-card heatmap-card">
         <div class="card-header">
           <span class="card-title">板块资金流向热力图</span>
           <el-radio-group v-model="heatmapPeriod" size="small">
@@ -11,15 +11,39 @@
             <el-radio-button value="20d">20日</el-radio-button>
           </el-radio-group>
         </div>
-        <div v-if="strategySwitching" class="chart-skeleton heatmap-skeleton-block"></div>
+        <div v-if="strategySwitching || heatmapLoading" class="chart-skeleton heatmap-skeleton-block"></div>
         <v-chart v-else :option="heatmapOption" class="heatmap-chart" autoresize />
+      </div>
+
+      <!-- Calendar：首页中心点，点击日期就地联动信号卡与 AI 分析卡 -->
+      <div class="page-card calendar-card">
+        <div class="card-header calendar-header">
+          <span class="card-title">策略信号日历</span>
+          <span v-if="isWeekView" class="calendar-month-label">{{ calendarWeekMonthLabel }}</span>
+          <span v-if="selectedDate" class="calendar-selected-hint">已选 {{ selectedDate }}，信号与 AI 分析已联动</span>
+          <div class="calendar-controls">
+            <el-button v-if="bp.isMobile.value" class="calendar-view-toggle" size="small" :title="isWeekView ? '展开月视图' : '收起为周视图'" @click="toggleCalendarView">
+              <el-icon><ArrowDown v-if="isWeekView" /><ArrowUp v-else /></el-icon>
+            </el-button>
+            <el-date-picker v-if="!bp.isMobile.value" v-model="calendarMonth" type="month" placeholder="选择月份" size="small" value-format="YYYY-MM" class="calendar-picker" :editable="false" />
+            <el-button v-if="!calendarHasToday" class="calendar-today-btn" size="small" title="回到今天" @click="goToday">今</el-button>
+          </div>
+        </div>
+        <div v-if="strategySwitching" class="chart-skeleton calendar-skeleton-block" :class="{ 'calendar-week-mode': isWeekView }"></div>
+        <div v-else class="calendar-chart-wrap" :class="{ 'calendar-week-mode': isWeekView, dragging: calendarDragging }"
+          @touchstart.passive="onCalendarTouchStart" @touchmove.passive="onCalendarTouchMove" @touchend.passive="onCalendarTouchEnd">
+          <div class="calendar-chart-inner" :style="{ transform: `translateX(${calendarDragX}px)` }">
+            <v-chart :option="calendarOption" class="calendar-chart" autoresize @click="handleCalendarClick" />
+          </div>
+          <div v-if="bp.isMobile.value" class="calendar-swipe-hint">{{ isWeekView ? '左右滑动切换周' : '左右滑动切换月' }}</div>
+        </div>
       </div>
 
       <!-- Today's Signals / 选中日期信号（点击日历就地联动） -->
       <div class="page-card signals-card">
         <div class="card-header">
           <span class="card-title">{{ signalCardTitle }}</span>
-          <el-button v-if="selectedDate" size="small" link type="primary" @click="clearSelectedDate">返回今日</el-button>
+          <el-button v-if="selectedDate" size="small" link type="primary" @click="goToday">返回今日</el-button>
         </div>
         <!-- 日历状态提示（空仓/清仓/建仓/持仓稳定）就地显示 -->
         <div v-if="selectedDate" class="signal-status-hint">
@@ -69,17 +93,6 @@
       </div>
     </div>
 
-    <!-- Calendar：首页中心点，点击日期就地联动信号卡与 AI 分析卡 -->
-    <div class="page-card">
-      <div class="card-header calendar-header">
-        <span class="card-title">策略信号日历</span>
-        <span v-if="selectedDate" class="calendar-selected-hint">已选 {{ selectedDate }}，信号与 AI 分析已联动</span>
-        <el-date-picker v-model="calendarMonth" type="month" placeholder="选择月份" size="small" value-format="YYYY-MM" class="calendar-picker" :editable="false" />
-      </div>
-      <div v-if="strategySwitching" class="chart-skeleton calendar-skeleton-block"></div>
-      <v-chart v-else :option="calendarOption" class="calendar-chart" autoresize @click="handleCalendarClick" />
-    </div>
-
     <!-- AI Panels：signalDate 与历史分析快照由日历选择驱动 -->
     <div class="dashboard-grid" style="margin-top: 0">
       <AiAnalysisPanel
@@ -96,6 +109,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { ArrowDown, ArrowUp } from '@element-plus/icons-vue'
 
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
@@ -112,7 +126,7 @@ import { useThemeStore } from '@/stores/theme'
 import { useStrategyStore } from '@/stores/strategy'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import { useTradeCalendar } from '@/composables/useTradeCalendar'
-import { CAL_DATE_FONT, calendarItemStyle, calendarLabelBase, calendarSurfaceColor, calendarCellPalette, calendarEmphasisItemStyle } from '@/utils/calendarStyle'
+import { CAL_DATE_FONT, calendarItemStyle, calendarLabelBase, calendarSurfaceColor, calendarCellPalette } from '@/utils/calendarStyle'
 import { storeToRefs } from 'pinia'
 import type { TradeSignal } from '@/api/signal'
 
@@ -129,6 +143,40 @@ const { currentStrategy } = storeToRefs(strategyStore)
 
 const heatmapPeriod = ref('5d')
 const calendarMonth = ref(dayjs().format('YYYY-MM'))
+// 日历视图：移动端默认周视图，可手动展开到月视图；桌面端固定月视图
+const calendarViewMode = ref<'week' | 'month'>('week')
+const isWeekView = computed(() => bp.isMobile.value && calendarViewMode.value === 'week')
+// 周视图锚点：当前展示周内的任意一天；翻周时按 7 天平移
+const calendarWeekAnchor = ref(dayjs().format('YYYY-MM-DD'))
+
+/** 当前日历显示范围：移动端周视图 7 格（周日~周六），月视图固定 6 周 42 格 */
+const calendarRangeInfo = computed(() => {
+  if (isWeekView.value) {
+    const anchor = dayjs(calendarWeekAnchor.value)
+    const start = anchor.subtract(anchor.day(), 'day')
+    const end = start.add(6, 'day')
+    return {
+      start, end, days: 7,
+      months: [...new Set([start.format('YYYY-MM'), end.format('YYYY-MM')])],
+    }
+  }
+  const firstOfMonth = dayjs(calendarMonth.value + '-01')
+  const start = firstOfMonth.subtract(firstOfMonth.day(), 'day')
+  const end = start.add(41, 'day')
+  return {
+    start, end, days: 42,
+    months: [...new Set([start.format('YYYY-MM'), end.format('YYYY-MM'), calendarMonth.value])],
+  }
+})
+
+const calendarHasToday = computed(() => {
+  const today = dayjs().format('YYYY-MM-DD')
+  return today >= calendarRangeInfo.value.start.format('YYYY-MM-DD')
+    && today <= calendarRangeInfo.value.end.format('YYYY-MM-DD')
+})
+// 周视图跨月周以锚点所在月为准显示"YYYY年M月"
+const calendarWeekMonthLabel = computed(() => dayjs(calendarWeekAnchor.value).format('YYYY年M月'))
+
 const todaySignals = ref<TradeSignal[]>([])
 
 const heatmapRawData = ref<any[]>([])
@@ -165,20 +213,41 @@ const heatmapOption = computed(() => {
     // 手机端纵向空间紧张：压缩标题/色阶占位，把高度留给格子本身
     // left 从 62 收到 26：纵轴 4 字标签改成竖排后横向只占一个字的宽度
     grid: bp.isMobile.value
-      ? { top: 18, bottom: 52, left: 26, right: 8 }
-      : { top: 40, bottom: 96, left: 80, right: 20 },
-    xAxis: {
-      type: 'category',
-      data: displaySectors,
-      axisLabel: {
-        rotate: bp.isMobile.value ? 45 : 45,
-        fontSize: bp.isMobile.value ? 9 : 11,
-        color: axisLabelColor,
-        interval: bp.labelInterval(displaySectors.length),
-        // 手机上长板块名截断，避免竖排占位过高、相互遮挡
-        formatter: (value: string) => bp.isMobile.value && value.length > 4 ? value.slice(0, 4) + '…' : value,
+      ? { top: 26, bottom: 40, left: 26, right: 8 }
+      : { top: 40, bottom: 48, left: 80, right: 20 },
+    // 两个 xAxis：第 1/3/5 列标签在图表下方，第 2/4/6 列标签在图表上方，均水平不旋转
+    xAxis: [
+      {
+        type: 'category',
+        data: displaySectors,
+        position: 'bottom',
+        axisLabel: {
+          rotate: 0,
+          fontSize: bp.isMobile.value ? 9 : 11,
+          color: axisLabelColor,
+          interval: 0,
+          formatter: (value: string, index: number) => {
+            if (index % 2 !== 0) return ''
+            return bp.isMobile.value && value.length > 4 ? value.slice(0, 4) + '…' : value
+          },
+        },
       },
-    },
+      {
+        type: 'category',
+        data: displaySectors,
+        position: 'top',
+        axisLabel: {
+          rotate: 0,
+          fontSize: bp.isMobile.value ? 9 : 11,
+          color: axisLabelColor,
+          interval: 0,
+          formatter: (value: string, index: number) => {
+            if (index % 2 === 0) return ''
+            return bp.isMobile.value && value.length > 4 ? value.slice(0, 4) + '…' : value
+          },
+        },
+      },
+    ],
     yAxis: {
       type: 'category',
       data: ['资金强度', '资金斜率', '相对强弱'],
@@ -409,6 +478,10 @@ function classifyCalendarDay(date: string, allRecords: Record<string, any[]>): C
 
 const calendarOption = computed(() => {
   const allRecords = calendarRecordsByDate.value
+  const { start: rangeStart, end: rangeEnd, days: cellCount } = calendarRangeInfo.value
+  const rangeStartStr = rangeStart.format('YYYY-MM-DD')
+  const rangeEndStr = rangeEnd.format('YYYY-MM-DD')
+  const inRange = (date: string) => date >= rangeStartStr && date <= rangeEndStr
   const dateSignalsMap: Record<string, any[]> = {}
   const emptyDateMap: Record<string, string> = {}
   for (const [date, records] of Object.entries(allRecords)) {
@@ -416,28 +489,22 @@ const calendarOption = computed(() => {
       // EMPTY / HELD 都是状态标记，不是真实交易信号，不进入明细列表
       if (isHeldPositionSignal(sig) || sig.direction === 'HELD') continue
       if (isEmptyPositionSignal(sig)) {
-        if (date.startsWith(calendarMonth.value)) {
-          emptyDateMap[date] = String(sig.reason || '当日空仓，无持仓信号')
-        }
+        if (inRange(date)) emptyDateMap[date] = String(sig.reason || '当日空仓，无持仓信号')
         continue
       }
       if (!dateSignalsMap[date]) dateSignalsMap[date] = []
       dateSignalsMap[date].push(sig)
     }
   }
-  const monthPrefix = calendarMonth.value
   const statusByDate: Record<string, CalendarDayStatus> = {}
   for (const date of Object.keys(allRecords)) {
-    if (!date.startsWith(monthPrefix)) continue
+    if (!inRange(date)) continue
     if (!isTradeDay(date)) continue
     statusByDate[date] = classifyCalendarDay(date, allRecords)
   }
   const calData = Object.entries(dateSignalsMap).map(([date, signals]) => [date, signals.length])
-  // 固定 6 周（42 格）网格，周日为一周起点：消除不同月份 5/6 周导致的行数抖动
-  const firstOfMonth = dayjs(calendarMonth.value + '-01')
-  const rangeStart = firstOfMonth.subtract(firstOfMonth.day(), 'day')
-  const rangeEnd = rangeStart.add(41, 'day')
-  const calRange: [string, string] = [rangeStart.format('YYYY-MM-DD'), rangeEnd.format('YYYY-MM-DD')]
+  // 周日为一周起点；周视图 7 格，月视图固定 6 周 42 格
+  const calRange: [string, string] = [rangeStartStr, rangeEndStr]
   const filledData: any[] = []
   const emptyDates: string[] = []
   const clearDates: string[] = []
@@ -445,19 +512,28 @@ const calendarOption = computed(() => {
   const stableDates: string[] = []
   const outsideDates: string[] = []
   const closedDates: string[] = []
-  for (let i = 0; i < 42; i++) {
+  const futureDates: string[] = []
+  const todayStr = dayjs().format('YYYY-MM-DD')
+  for (let i = 0; i < cellCount; i++) {
     const d = rangeStart.add(i, 'day').format('YYYY-MM-DD')
-    if (!d.startsWith(monthPrefix)) { outsideDates.push(d); continue }
+    // 月视图把非本月格子标灰；周视图整周都在范围内，无 outside
+    if (!isWeekView.value && !d.startsWith(calendarMonth.value)) { outsideDates.push(d); continue }
     const status = statusByDate[d]
     if (status === 'empty') { emptyDates.push(d); continue }
     if (status === 'clear') { clearDates.push(d); continue }
     if (status === 'build') { buildDates.push(d); continue }
     if (status === 'stable') { stableDates.push(d); continue }
+    // 未来日期：休市日照常显示「休」角标（用休市灰格），交易日置灰无角标，两者都不可点
+    if (d > todayStr) {
+      if (!isTradeDay(d)) closedDates.push(d)
+      else futureDates.push(d)
+      continue
+    }
     const existing = calData.find(item => item[0] === d)
     if (existing) filledData.push(existing)
     // 真实交易日历判定：休市日单独渲染，避免与「交易日无信号」混成一片灰格
     else if (!isTradeDay(d)) closedDates.push(d)
-    // 未来交易日也要有格子，否则月中会出现一块空白（如 30 号）
+    // 已过去的交易日也要有格子，否则月中会出现一块空白（如 30 号）
     else filledData.push([d, 0])
   }
   const cellRich: Record<string, string> = {
@@ -479,7 +555,6 @@ const calendarOption = computed(() => {
   const cellStyle = calendarItemStyle(isDark, mobile)
   // 三档底色与文字色走共用 palette，和盈亏日历保持同一套观感
   const palette = calendarCellPalette(isDark)
-  const emphasisStyle = calendarEmphasisItemStyle(isDark)
   const calTextColor = palette.axisText
   const calEmptyColor = palette.neutral
   const calClosedColor = palette.closed
@@ -499,17 +574,19 @@ const calendarOption = computed(() => {
   })
   return {
     tooltip: {
+      // 移动端点击格子就地联动信号卡与 AI 面板，不再弹 tooltip；桌面端保留
+      show: !bp.isMobile.value,
       confine: true,
-      // 手指没有 hover：移动端改为点击格子后弹出，提示框不再跟指针跑到屏幕外
-      triggerOn: bp.isMobile.value ? 'click' : 'mousemove|click',
+      triggerOn: 'mousemove|click',
       enterable: false,
       textStyle: { fontSize: bp.isMobile.value ? 11 : 12 },
       extraCssText: 'max-width:240px;white-space:normal;line-height:1.5;',
       formatter: (p: any) => {
         const date = esc(p.data[0])
-        if (!String(p.data[0]).startsWith(monthPrefix)) return `${date}<br/>非本月`
-        const count = p.data[1]
+        if (!inRange(String(p.data[0]))) return `${date}<br/>${isWeekView.value ? '非本周' : '非本月'}`
         if (closedDates.includes(p.data[0])) return `${date}<br/>休市`
+        if (String(p.data[0]) > dayjs().format('YYYY-MM-DD')) return `${date}<br/>未来交易日`
+        const count = p.data[1]
         const status = statusByDate[p.data[0]]
         if (status === 'empty') {
           return `${date}: 空仓<br/>${esc(emptyDateMap[p.data[0]] || '当日未生成持仓信号')}`
@@ -529,7 +606,9 @@ const calendarOption = computed(() => {
         return `${date}: ${count}个信号`
       },
     },
+    // 周视图只有一行，色阶占空间且无意义；月视图保留色阶
     visualMap: {
+      show: !isWeekView.value,
       // 仅作用于真实的信号数量系列，空仓标记系列不参与着色
       seriesIndex: 0,
       min: 0, max: 10, orient: 'horizontal', left: 'center', bottom: 0,
@@ -539,11 +618,12 @@ const calendarOption = computed(() => {
       textStyle: { color: calTextColor, fontSize: bp.isMobile.value ? 9 : 12 },
     },
     calendar: {
-      top: 30, left: 12, right: 12, range: calRange,
+      // 周视图单行格子居中，月视图顶部留星期标签
+      top: isWeekView.value ? 24 : 30, left: 12, right: 12, range: calRange,
       // vertical = 七天横向排成 7 列、周向下排；horizontal 是 6 列周视图，格子会被拉宽
       orient: 'vertical',
-      // 列宽交给容器自适应（左右留 12px），行高固定，手机上也能铺满卡片宽度
-      cellSize: ['auto', mobile ? 36 : bp.isTablet.value ? 34 : 44],
+      // 周视图格子更大更好点；月视图按屏宽固定行高
+      cellSize: ['auto', isWeekView.value ? 52 : mobile ? 36 : bp.isTablet.value ? 34 : 44],
       // 底层格子必须与卡片同色：否则圆角缺口会露出中性色，在格子交叉处形成杂色斑点
       itemStyle: { ...cellStyle, color: calendarSurfaceColor(isDark) },
       splitLine: { show: false },
@@ -562,7 +642,7 @@ const calendarOption = computed(() => {
         data: filledData,
         // 每个系列都必须显式带 itemStyle，否则会走 ECharts 默认样式，圆角和间隙与其他系列不一致
         itemStyle: { ...cellStyle },
-        emphasis: { itemStyle: emphasisStyle },
+        emphasis: { disabled: true },
         label: { ...labelBase, color: palette.neutralDate, formatter: signalLabel },
       },
       {
@@ -571,7 +651,7 @@ const calendarOption = computed(() => {
         coordinateSystem: 'calendar',
         data: emptyDates.map(d => [d, 0]),
         itemStyle: { ...cellStyle, color: calEmptyPositionColor },
-        emphasis: { itemStyle: emphasisStyle },
+        emphasis: { disabled: true },
         label: { ...labelBase, color: isDark ? '#dbeafe' : '#1d4ed8', formatter: cellLabel('空') },
       },
       {
@@ -580,7 +660,7 @@ const calendarOption = computed(() => {
         coordinateSystem: 'calendar',
         data: clearDates.map(d => [d, 0]),
         itemStyle: { ...cellStyle, color: calClearColor },
-        emphasis: { itemStyle: emphasisStyle },
+        emphasis: { disabled: true },
         label: { ...labelBase, color: isDark ? '#fee2e2' : '#9a3412', formatter: cellLabel('清') },
       },
       {
@@ -589,7 +669,7 @@ const calendarOption = computed(() => {
         coordinateSystem: 'calendar',
         data: buildDates.map(d => [d, 0]),
         itemStyle: { ...cellStyle, color: calBuildColor },
-        emphasis: { itemStyle: emphasisStyle },
+        emphasis: { disabled: true },
         label: { ...labelBase, color: isDark ? '#ede9fe' : '#5b21b6', formatter: cellLabel('建') },
       },
       {
@@ -598,7 +678,7 @@ const calendarOption = computed(() => {
         coordinateSystem: 'calendar',
         data: stableDates.map(d => [d, 0]),
         itemStyle: { ...cellStyle, color: calStableColor },
-        emphasis: { itemStyle: emphasisStyle },
+        emphasis: { disabled: true },
         label: { ...labelBase, color: isDark ? '#cffafe' : '#155e75', formatter: cellLabel('稳') },
       },
       {
@@ -607,7 +687,7 @@ const calendarOption = computed(() => {
         coordinateSystem: 'calendar',
         data: closedDates.map(d => [d, 0]),
         itemStyle: { ...cellStyle, color: calClosedColor },
-        emphasis: { itemStyle: emphasisStyle },
+        emphasis: { disabled: true },
         label: { ...labelBase, color: palette.closedDate, formatter: cellLabel('休') },
       },
       {
@@ -616,7 +696,16 @@ const calendarOption = computed(() => {
         coordinateSystem: 'calendar',
         data: outsideDates.map(d => [d, 0]),
         itemStyle: { ...cellStyle, color: calOutsideColor },
-        emphasis: { itemStyle: emphasisStyle },
+        emphasis: { disabled: true },
+        label: { ...labelBase, color: palette.outsideDate, formatter: cellLabel() },
+      },
+      {
+        // 未来交易日：与「非本月」同款最淡灰，但无角标，视觉上明确不可点
+        type: 'heatmap',
+        coordinateSystem: 'calendar',
+        data: futureDates.map(d => [d, 0]),
+        itemStyle: { ...cellStyle, color: calOutsideColor },
+        emphasis: { disabled: true },
         label: { ...labelBase, color: palette.outsideDate, formatter: cellLabel() },
       },
     ],
@@ -642,6 +731,62 @@ function clearSelectedDate() {
   selectedDate.value = ''
   selectedDateSignals.value = []
   selectedAnalysis.value = []
+}
+
+/** 回到今天：清除非当日信号并把日历视图复位到今天所在周/月 */
+function goToday() {
+  clearSelectedDate()
+  const today = dayjs()
+  if (isWeekView.value) calendarWeekAnchor.value = today.format('YYYY-MM-DD')
+  else calendarMonth.value = today.format('YYYY-MM')
+}
+
+/** 移动端周/月视图切换：周视图锚点保留选中日期，月视图切到锚点所在月 */
+function toggleCalendarView() {
+  calendarViewMode.value = calendarViewMode.value === 'week' ? 'month' : 'week'
+  if (calendarViewMode.value === 'month') {
+    calendarMonth.value = dayjs(calendarWeekAnchor.value).format('YYYY-MM')
+  } else {
+    calendarWeekAnchor.value = selectedDate.value || dayjs().format('YYYY-MM-DD')
+  }
+}
+
+/** 横向滑动翻页：touchmove 实时跟手，touchend 达阈值则翻页并回弹 */
+const calendarDragX = ref(0)
+const calendarDragging = ref(false)
+let calendarTouchStartX = 0
+let calendarTouchStartY = 0
+
+function onCalendarTouchStart(e: TouchEvent) {
+  calendarTouchStartX = e.touches[0]?.clientX ?? 0
+  calendarTouchStartY = e.touches[0]?.clientY ?? 0
+  calendarDragging.value = false
+}
+function onCalendarTouchMove(e: TouchEvent) {
+  if (!bp.isMobile.value) return
+  const dx = (e.touches[0]?.clientX ?? 0) - calendarTouchStartX
+  const dy = (e.touches[0]?.clientY ?? 0) - calendarTouchStartY
+  // 纵向滚动优先：一旦纵向位移更大就不接管，避免干扰页面滚动
+  if (Math.abs(dy) > Math.abs(dx)) return
+  calendarDragging.value = true
+  // 跟手位移带阻尼，最多偏移卡片宽度的 40%
+  const maxDrag = 150
+  calendarDragX.value = Math.max(-maxDrag, Math.min(maxDrag, dx))
+}
+function onCalendarTouchEnd(e: TouchEvent) {
+  if (!bp.isMobile.value) return
+  const dx = (e.changedTouches[0]?.clientX ?? 0) - calendarTouchStartX
+  const dy = (e.changedTouches[0]?.clientY ?? 0) - calendarTouchStartY
+  // 松手即回弹；达到阈值才翻页
+  calendarDragX.value = 0
+  calendarDragging.value = false
+  if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.2) return
+  const delta = dx < 0 ? 1 : -1
+  if (isWeekView.value) {
+    calendarWeekAnchor.value = dayjs(calendarWeekAnchor.value).add(delta * 7, 'day').format('YYYY-MM-DD')
+  } else {
+    calendarMonth.value = dayjs(calendarMonth.value + '-01').add(delta, 'month').format('YYYY-MM')
+  }
 }
 // 历史信号（日历联动）可能没有 signal_date，用当前选中日期兜底
 function signalDateOf(signal: any): string {
@@ -685,8 +830,13 @@ const selectedDateStatusDesc = computed(() => {
 async function handleCalendarClick(params: any) {
   if (params.data) {
     const date = params.data[0]
-    // 非本月格子只作月份边界提示，点了不该弹明细
-    if (!String(date).startsWith(calendarMonth.value)) return
+    // 月视图非本月格子只作边界提示；周视图整周都在范围内
+    const { start, end } = calendarRangeInfo.value
+    const dateStr = String(date)
+    if (dateStr < start.format('YYYY-MM-DD') || dateStr > end.format('YYYY-MM-DD')) return
+    // 未来交易日、休市日均不可点击（休市日可能带"休"角标，点开也是空信号）
+    if (dateStr > dayjs().format('YYYY-MM-DD')) return
+    if (!isTradeDay(dateStr)) return
     selectedDate.value = date
     const dayRecords = calendarRealData.value.filter((sig: any) => {
       const d = sig.signal_date || sig.created_at?.substring(0, 10)
@@ -739,20 +889,26 @@ let calendarRequestSeq = 0
 async function loadCalendarData() {
   ensureTradeDates()
   const seq = ++calendarRequestSeq
-  const month = calendarMonth.value
-  // 月初的状态要对比上一交易日，其上个月的数据必须一并取回；
-  // 上个月数据不参与本月渲染，只用于 classifyCalendarDay 的前日对比。
-  const prevMonth = dayjs(month + '-01').subtract(1, 'month').format('YYYY-MM')
+  // 月视图只取当月 + 前月（前月仅用于前一交易日状态对比）；
+  // 周视图按当前周的日期范围取所有涉及月份（跨月周可能取到两个月）。
+  const months = isWeekView.value
+    ? calendarRangeInfo.value.months
+    : [calendarMonth.value]
+  const prevMonth = dayjs(months[0] + '-01').subtract(1, 'month').format('YYYY-MM')
+  const loadMonths = [...new Set([...months, prevMonth])]
   try {
-    const [data, prevData] = await Promise.all([
-      signalApi.getSignalCalendar({ strategyType: currentStrategy.value, month }),
-      signalApi.getSignalCalendar({ strategyType: currentStrategy.value, month: prevMonth }),
-    ])
+    const results = await Promise.all(
+      loadMonths.map(month => signalApi.getSignalCalendar({ strategyType: currentStrategy.value, month }))
+    )
     if (seq !== calendarRequestSeq) return
+    const byMonth: Record<string, any[]> = {}
+    loadMonths.forEach((month, i) => {
+      byMonth[month] = Array.isArray(results[i]) ? results[i] : []
+    })
     // 空数组表示当前策略/月份没有信号，必须清空旧数据：
     // 否则上一次加载的空仓标记会永久停留在日历上，无法区分是否已刷新。
-    calendarRealData.value = Array.isArray(data) ? data : []
-    calendarPrevMonthData.value = Array.isArray(prevData) ? prevData : []
+    calendarRealData.value = months.flatMap(month => byMonth[month] || [])
+    calendarPrevMonthData.value = byMonth[prevMonth] || []
   } catch {
     if (seq !== calendarRequestSeq) return
     calendarRealData.value = []
@@ -776,7 +932,11 @@ watch(currentStrategy, async () => {
   await heatmapPromise
   if (seq === dashboardRequestSeq) strategySwitching.value = false
 })
-watch(calendarMonth, () => loadCalendarData())
+// 周视图翻周/切视图时，只要需要加载的月份集合变化就重新取数
+watch(
+  () => (isWeekView.value ? calendarRangeInfo.value.months.join(',') : calendarMonth.value),
+  () => loadCalendarData()
+)
 </script>
 
 <style lang="scss" scoped>
@@ -785,19 +945,49 @@ watch(calendarMonth, () => loadCalendarData())
   grid-template-columns: 1.4fr 1fr;
   gap: 32px;
   margin-bottom: 48px;
+
+  /* 桌面：热力图 + 信号卡并排第一行，日历整行第二行 */
+  .heatmap-card { grid-column: 1; grid-row: 1; }
+  .signals-card { grid-column: 2; grid-row: 1; }
+  .calendar-card { grid-column: 1 / -1; grid-row: 2; }
 }
 
-.heatmap-card { margin-bottom: 0; }
-.signals-card { margin-bottom: 0; }
+.heatmap-card, .signals-card, .calendar-card { margin-bottom: 0; }
 
 .calendar-header {
   flex-wrap: wrap; gap: 8px;
+  .calendar-month-label {
+    font-size: 13px; font-weight: 600; color: var(--text-secondary);
+  }
+}
+.calendar-controls {
+  margin-left: auto; display: flex; align-items: center; gap: 8px;
+  .calendar-view-toggle { padding: 4px 8px; }
+  .calendar-today-btn { padding: 4px 10px; font-weight: 600; }
 }
 .calendar-picker {
   max-width: 100%;
 }
+.calendar-chart-wrap {
+  position: relative;
+  overflow: hidden;
+}
+/* 跟手：拖动时禁用过渡实时跟随手指，松手后回弹带过渡 */
+.calendar-chart-inner {
+  transition: transform 0.25s var(--ease);
+  will-change: transform;
+}
+.calendar-chart-wrap.dragging .calendar-chart-inner { transition: none; }
 .calendar-chart {
   height: var(--chart-h-lg); width: 100%;
+}
+/* 周视图单行格子，容器与骨架都收矮，避免大片留白 */
+.calendar-chart-wrap.calendar-week-mode .calendar-chart { height: 120px; }
+.calendar-skeleton-block.calendar-week-mode { height: 120px; }
+.calendar-swipe-hint {
+  position: absolute; right: 12px; bottom: 2px;
+  font-size: 11px; color: var(--text-tertiary);
+  pointer-events: none;
 }
 
 .signal-list {
@@ -943,7 +1133,11 @@ watch(calendarMonth, () => loadCalendarData())
 }
 
 @media (max-width: 1024px) {
-  .dashboard-grid { grid-template-columns: 1fr; }
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+    /* 单列时按 DOM 顺序：热力图 → 日历 → 信号卡，点击日历联动不会推动日历本身造成抖动 */
+    .heatmap-card, .signals-card, .calendar-card { grid-column: auto; grid-row: auto; }
+  }
 }
 
 .heatmap-chart {
@@ -1002,4 +1196,8 @@ watch(calendarMonth, () => loadCalendarData())
   .signal-empty { font-size: var(--m-fs-body); }
   .signal-empty p { font-size: var(--m-fs-body); }
 }
+
+/* 周视图规则置于所有媒体查询之后，避免被 ≤768/≤480 的月视图高度覆盖 */
+.calendar-chart-wrap.calendar-week-mode .calendar-chart,
+.calendar-skeleton-block.calendar-week-mode { height: 120px; }
 </style>
