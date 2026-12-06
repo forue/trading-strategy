@@ -7,7 +7,7 @@ import json
 import uuid
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from loguru import logger
 
 from shared import user_scope
@@ -21,6 +21,23 @@ class ChatMessage(BaseModel):
     model: str = ""
     tokens_used: int = 0
     timestamp: str = ""
+    tool_calls: list[dict] = Field(default_factory=list)  # 工具调用记录
+
+
+def merge_tool_event(tool_calls: list[dict], event: dict) -> None:
+    """把一条 tool_call / tool_result 事件并入消息的工具调用列表。
+
+    同名且尚未拿到结果的调用按顺序配对，缓存命中的重复调用单独追加。
+    """
+    name = event.get("name", "")
+    if "result" in event:
+        match = next((t for t in tool_calls if t.get("name") == name and not t.get("result")), None)
+        if match:
+            match["result"] = event["result"]
+        else:
+            tool_calls.append({"name": name, "arguments": event.get("arguments", {}), "result": event["result"]})
+    else:
+        tool_calls.append({"name": name, "arguments": event.get("arguments", {}), "result": ""})
 
 
 class Conversation(BaseModel):
@@ -94,7 +111,13 @@ class ChatManager:
         conv.updated_at = datetime.now().isoformat()
 
         if conv.title.startswith("对话 ") and message.role == "user":
-            conv.title = message.content[:30] + ("..." if len(message.content) > 30 else "")
+            base_title = message.content[:30] + ("..." if len(message.content) > 30 else "")
+            # 固定快速问题模板会产生相同首句，同名时追加序号以便历史列表区分
+            same_titles = [
+                c for c in self.list_conversations(limit=50)
+                if c.id != conv.id and (c.title == base_title or c.title.startswith(base_title + " #"))
+            ]
+            conv.title = base_title if not same_titles else f"{base_title} #{len(same_titles) + 1}"
 
         self._save(conv)
         self.redis.zadd(self.CONV_LIST_KEY, {conv_id: datetime.now().timestamp()})

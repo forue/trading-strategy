@@ -1433,25 +1433,29 @@ async def chat(request: ChatRequest, authorization: str | None = Header(None, al
                 status_code=503,
                 detail=f"AI 服务未就绪：提供商 {request.provider or '默认'} 缺少可用的 API Key",
             )
+        from .chat_manager import ChatMessage, merge_tool_event
         full_content = ""
         full_thinking = ""
+        full_tool_calls: list[dict] = []
         total_tokens = 0
         async for chunk in agent.run(request.message, context_messages):
             if chunk["type"] == "content":
                 full_content += chunk["data"]
             elif chunk["type"] == "thinking":
                 full_thinking += chunk["data"]
+            elif chunk["type"] in ("tool_call", "tool_result"):
+                merge_tool_event(full_tool_calls, chunk["data"])
             elif chunk["type"] == "usage":
                 total_tokens = chunk["data"].get("tokens_used", 0)
 
         if save and full_content:
-            from .chat_manager import ChatMessage
             mgr.add_message(conv_id, ChatMessage(
                 role="assistant",
                 content=full_content,
                 thinking=full_thinking,
                 model=request.model or settings.ai_model,
                 tokens_used=total_tokens,
+                tool_calls=full_tool_calls,
             ))
 
         return success_response(data={
@@ -1478,6 +1482,7 @@ async def chat_stream(request: ChatRequest, authorization: str | None = Header(N
 
     async def generate():
         try:
+            from .chat_manager import ChatMessage, merge_tool_event
             # 获取 Agent（当前用户自己的凭据）
             agent = _get_agent(user_id, request.provider, request.model)
             if not agent:
@@ -1505,7 +1510,6 @@ async def chat_stream(request: ChatRequest, authorization: str | None = Header(N
                         )
                         conv_id = conv.id
 
-                from .chat_manager import ChatMessage
                 mgr.add_message(conv_id, ChatMessage(role="user", content=request.message))
 
                 context_messages = []
@@ -1521,6 +1525,7 @@ async def chat_stream(request: ChatRequest, authorization: str | None = Header(N
             # 执行 Agent
             full_content = ""
             full_thinking = ""
+            full_tool_calls: list[dict] = []
             total_tokens = 0
             async for chunk in agent.run(request.message, context_messages):
                 if chunk["type"] == "thinking":
@@ -1530,8 +1535,10 @@ async def chat_stream(request: ChatRequest, authorization: str | None = Header(N
                     full_content += chunk["data"]
                     yield f"data: {json.dumps({'type': 'content', 'data': chunk['data']})}\n\n"
                 elif chunk["type"] == "tool_call":
+                    merge_tool_event(full_tool_calls, chunk["data"])
                     yield f"data: {json.dumps({'type': 'tool_call', 'data': chunk['data']})}\n\n"
                 elif chunk["type"] == "tool_result":
+                    merge_tool_event(full_tool_calls, chunk["data"])
                     yield f"data: {json.dumps({'type': 'tool_result', 'data': chunk['data']})}\n\n"
                 elif chunk["type"] == "usage":
                     total_tokens = chunk["data"].get("tokens_used", 0)
@@ -1540,13 +1547,13 @@ async def chat_stream(request: ChatRequest, authorization: str | None = Header(N
 
             # 保存 AI 回复
             if save and full_content:
-                from .chat_manager import ChatMessage
                 mgr.add_message(conv_id, ChatMessage(
                     role="assistant",
                     content=full_content,
                     thinking=full_thinking,
                     model=request.model or settings.ai_model,
                     tokens_used=total_tokens,
+                    tool_calls=full_tool_calls,
                 ))
 
             yield f"data: {json.dumps({'type': 'done', 'tokens_used': total_tokens})}\n\n"
@@ -1621,13 +1628,21 @@ async def export_conversation(
             raise HTTPException(status_code=404, detail="对话不存在")
 
         conv = mgr.get_conversation(conv_id)
-        filename = f"{conv.title}_{conv_id[:8]}.{fmt if fmt != 'markdown' else 'md'}"
+        import re
+        from urllib.parse import quote
+        ext = "md" if fmt == "markdown" else fmt
+        # HTTP 头只能编码 latin-1，中文标题必须走 RFC 5987 的 filename*；
+        # filename 提供 ASCII 回退，同时清理路径分隔符与控制字符避免头注入
+        safe_name = re.sub(r'[\r\n"\\/]', '_', conv.title or "对话").strip() or "对话"
+        filename = f"{safe_name}_{conv_id[:8]}.{ext}"
+        ascii_name = filename.encode("ascii", "ignore").decode("ascii") or f"conversation_{conv_id[:8]}.{ext}"
+        disposition = f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(filename)}'
 
         from fastapi.responses import PlainTextResponse
         return PlainTextResponse(
             content=content,
             media_type="text/plain; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": disposition},
         )
     except HTTPException:
         raise
