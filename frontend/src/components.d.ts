@@ -9,6 +9,7 @@ declare module 'vue' {
   export interface GlobalComponents {
     AiAnalysisPanel: typeof import('./components/AiAnalysisPanel.vue')['default']
     AiSettings: typeof import('./components/AiSettings.vue')['default']
+    AppIcon: typeof import('./components/AppIcon.vue')['default']
     BrandMark: typeof import('./components/BrandMark.vue')['default']
     ChatAssistant: typeof import('./components/ChatAssistant.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
@@ -36,6 +37,7 @@ declare module 'vue' {
     ElOptionGroup: typeof import('element-plus/es')['ElOptionGroup']
     ElPagination: typeof import('element-plus/es')['ElPagination']
     ElPopconfirm: typeof import('element-plus/es')['ElPopconfirm']
+    ElPopover: typeof import('element-plus/es')['ElPopover']
     ElProgress: typeof import('element-plus/es')['ElProgress']
     ElRadio: typeof import('element-plus/es')['ElRadio']
     ElRadioButton: typeof import('element-plus/es')['ElRadioButton']

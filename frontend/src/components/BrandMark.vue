@@ -6,10 +6,11 @@
         <stop offset="1" stop-color="var(--accent-primary)" />
       </linearGradient>
     </defs>
-    <rect x="1.5" y="1.5" width="61" height="61" rx="15.5" :fill="`url(#${gradientId})`" />
-    <g fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M16 44 V21 H26 Q32 21 32 27 Q32 33 26 33 H16 M25 33 L33 44" />
-      <path d="M48 24 C45 20 39 20.5 38 24.5 C37 27.5 40 29 43.5 30.5 C47.5 32.5 49 34.5 48 38 C47 42.5 40 44 36.5 41" />
+    <rect x="2" y="2" width="60" height="60" rx="19" :fill="`url(#${gradientId})`" />
+    <g fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M19 43V23h8a5.5 5.5 0 0 1 0 11h-8" />
+      <path d="m29 34 7 9" />
+      <path d="M45 22.5c-4.5-2.2-10 0.2-10 4.5s5.5 5.5 9 6.5 4.5 3.5 3 6.5-6.8 4.5-11 2" />
     </g>
   </svg>
 </template>
