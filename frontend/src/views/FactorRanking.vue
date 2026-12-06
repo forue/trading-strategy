@@ -1,9 +1,9 @@
 <template>
   <div class="factor-ranking">
-    <div class="page-card">
+    <div class="page-card m-filter-card">
       <div class="card-header">
         <span class="card-title">板块因子排名</span>
-        <div class="header-actions">
+        <div v-if="!bp.isMobile.value" class="header-actions">
           <el-select v-model="selectedStrategy" size="small" class="rank-strategy-select">
             <el-option label="激进" value="AGGRESSIVE" />
             <el-option label="稳健" value="MODERATE" />
@@ -19,6 +19,24 @@
           <el-button type="primary" size="small" @click="fetchRanking" :loading="loading">
             查询排名
           </el-button>
+        </div>
+      </div>
+
+      <div v-if="bp.isMobile.value" class="m-filter-form">
+        <div class="m-filter-row">
+          <label>策略类型</label>
+          <el-select v-model="selectedStrategy" size="small">
+            <el-option label="激进" value="AGGRESSIVE" />
+            <el-option label="稳健" value="MODERATE" />
+            <el-option label="保守" value="CONSERVATIVE" />
+          </el-select>
+        </div>
+        <div class="m-filter-row">
+          <label>数据日期</label>
+          <el-date-picker v-model="selectedDate" type="date" value-format="YYYY-MM-DD" placeholder="选择日期（默认最新）" :editable="false" size="small" />
+        </div>
+        <div class="m-filter-actions">
+          <el-button type="primary" @click="fetchRanking" :loading="loading">查询排名</el-button>
         </div>
       </div>
 
@@ -193,25 +211,50 @@ const chartOption = computed(() => {
         return `${p.name}<br/>综合评分: ${p.value}`
       }
     },
-    grid: { left: 60, right: 20, top: 40, bottom: 80 },
+    /* 板块名竖排显示在柱内，不再在轴外旋转：左边距收窄、底边距只留刻度，
+       把横向空间全部让给柱子，排名一眼可读 */
+    grid: {
+      left: bp.isMobile.value ? 32 : 48,
+      right: bp.isMobile.value ? 10 : 20,
+      top: bp.isMobile.value ? 10 : 28,
+      bottom: bp.isMobile.value ? 22 : 32,
+      containLabel: false,
+    },
     xAxis: {
       type: 'category',
       data: topN.map(r => r.sector_name),
-      axisLabel: { rotate: bp.isMobile.value ? 90 : 45, fontSize: bp.isMobile.value ? 10 : 11, interval: bp.labelInterval(topN.length), color: isDark ? '#9da1b0' : '#5a5f6e' },
+      axisLabel: { show: false },
+      axisTick: { show: false },
       axisLine: { lineStyle: { color: isDark ? '#2a2d38' : '#e4e7ed' } },
     },
     yAxis: {
-      type: 'value', name: '综合评分', min: 0, max: 10,
+      type: 'value', name: bp.isMobile.value ? '' : '综合评分', min: 0, max: 10,
       nameTextStyle: { color: isDark ? '#9da1b0' : '#5a5f6e' },
-      axisLabel: { color: isDark ? '#646878' : '#9499a6' },
+      axisLabel: { color: isDark ? '#646878' : '#9499a6', fontSize: bp.isMobile.value ? 10 : 11 },
       splitLine: { lineStyle: { color: isDark ? '#2a2d38' : '#ebeef5' } },
     },
     series: [{
       type: 'bar',
+      barMaxWidth: bp.isMobile.value ? 26 : 40,
       data: topN.map(r => ({
         value: r.composite_score?.toFixed(2),
         itemStyle: { color: getScoreColor(r.composite_score) },
       })),
+      /* 竖排文字：每字一行，正立不旋转；白色字压在深蓝柱上保证对比度。
+         底部对齐用 position:'insideBottom'——ECharts 在 position:'inside' 时会
+         忽略 verticalAlign:'bottom'，文字仍居中偏上。所有柱子共用 y=0 基线，
+         文案末行落在同一水平线，不同字数（2~6 字）不会错落。 */
+      label: {
+        show: true,
+        position: 'insideBottom',
+        formatter: (p: any) => String(p.name).split('').join('\n'),
+        color: '#ffffff',
+        fontSize: bp.isMobile.value ? 10 : 11,
+        lineHeight: bp.isMobile.value ? 10 : 12,
+        align: 'center',
+        padding: [0, 0, 6, 0],
+        fontWeight: 500,
+      },
     }],
   }
 })

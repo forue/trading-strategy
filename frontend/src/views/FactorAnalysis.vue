@@ -1,9 +1,9 @@
 <template>
   <div class="factor-analysis">
-    <div class="page-card">
+    <div class="page-card m-filter-card">
       <div class="card-header">
         <span class="card-title">因子分析</span>
-        <div class="header-actions">
+        <div v-if="!isMobile" class="header-actions">
           <el-select v-model="selectedSector" size="small" style="width: 200px" placeholder="选择板块" filterable>
             <el-option v-for="s in sectors" :key="s.sector_code" :label="s.sector_name" :value="s.sector_code" />
           </el-select>
@@ -15,6 +15,26 @@
           <el-button type="primary" size="small" @click="analyzeSector" :loading="loading" :disabled="!selectedSector">
             分析
           </el-button>
+        </div>
+      </div>
+
+      <div v-if="isMobile" class="m-filter-form">
+        <div class="m-filter-row">
+          <label>选择板块</label>
+          <el-select v-model="selectedSector" size="small" placeholder="选择板块" filterable>
+            <el-option v-for="s in sectors" :key="s.sector_code" :label="s.sector_name" :value="s.sector_code" />
+          </el-select>
+        </div>
+        <div class="m-filter-row">
+          <label>策略类型</label>
+          <el-select v-model="selectedStrategy" size="small">
+            <el-option label="激进" value="AGGRESSIVE" />
+            <el-option label="稳健" value="MODERATE" />
+            <el-option label="保守" value="CONSERVATIVE" />
+          </el-select>
+        </div>
+        <div class="m-filter-actions">
+          <el-button type="primary" @click="analyzeSector" :loading="loading" :disabled="!selectedSector">分析</el-button>
         </div>
       </div>
 

@@ -1,18 +1,41 @@
 <template>
   <div class="data-replay-page">
     <!-- 回放模式切换 + 时间范围 -->
-    <div class="page-card">
+    <div class="page-card m-filter-card">
       <div class="card-header">
         <span class="card-title">板块交易数据回放</span>
-        <el-tag v-if="dataAvailability.has_data" size="small" type="success">
-          数据: {{ dataAvailability.min_date }} ~ {{ dataAvailability.max_date }}
-        </el-tag>
+        <div class="m-filter-head-right">
+          <el-tag v-if="dataAvailability.has_data" size="small" type="success">
+            数据: {{ dataAvailability.min_date }} ~ {{ dataAvailability.max_date }}
+          </el-tag>
+        </div>
       </div>
 
       <!-- 回放模式 Tabs -->
       <el-tabs v-model="replayMode" @tab-change="onModeChange">
         <el-tab-pane label="按日期回放" name="byDate">
-          <div class="replay-controls">
+          <div v-if="bp.isMobile.value" class="m-filter-form">
+            <div class="m-filter-row">
+              <label>板块</label>
+              <el-select v-model="selectedSector" placeholder="全部板块" clearable filterable size="small" @change="onSectorFilterChange">
+                <el-option v-for="s in sectorList" :key="s.sector_code" :label="s.sector_name" :value="s.sector_code" />
+              </el-select>
+            </div>
+            <!-- 单日日期与前一日/后一日合成一行：与「板块」行同构（label 左置 80px），避免整行左移造成错落 -->
+            <div class="m-filter-row">
+              <label>日期</label>
+              <div class="m-date-stepper">
+                <el-button :disabled="currentDateIndex <= 0 || loading" @click="stepBackward">前一日</el-button>
+                <el-date-picker v-model="selectedDate" type="date" value-format="YYYY-MM-DD" placeholder="选择日期" :disabled-date="disableDate" :editable="false" size="small" @change="onDateChange" />
+                <el-button :disabled="currentDateIndex >= availableDates.length - 1 || loading" @click="stepForward">后一日</el-button>
+              </div>
+            </div>
+            <div class="m-filter-actions">
+              <el-button type="primary" @click="loadDayData" :loading="loading">加载</el-button>
+            </div>
+            <div v-if="currentDateIndex >= 0" class="date-progress">{{ currentDateIndex + 1 }} / {{ availableDates.length }}</div>
+          </div>
+          <div v-else class="replay-controls">
             <el-date-picker
               v-model="dateRange"
               type="daterange"
@@ -60,7 +83,26 @@
         </el-tab-pane>
 
         <el-tab-pane label="按板块回放" name="bySector">
-          <div class="replay-controls">
+          <div v-if="bp.isMobile.value" class="m-filter-form">
+            <div class="m-filter-row">
+              <label>选择板块</label>
+              <el-select v-model="selectedSectorForHistory" placeholder="选择板块" filterable size="small" @change="onSectorHistoryChange">
+                <el-option v-for="s in sectorList" :key="s.sector_code" :label="`${s.sector_name} (${s.sector_code})`" :value="s.sector_code" />
+              </el-select>
+            </div>
+            <div class="m-filter-row">
+              <label>日期范围</label>
+              <div class="m-filter-range">
+                <el-date-picker v-model="sectorDateRange[0]" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" :editable="false" size="small" @change="loadSectorHistory" />
+                <span>至</span>
+                <el-date-picker v-model="sectorDateRange[1]" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" :editable="false" size="small" @change="loadSectorHistory" />
+              </div>
+            </div>
+            <div class="m-filter-actions">
+              <el-button type="primary" @click="loadSectorHistory" :loading="sectorLoading">加载历史</el-button>
+            </div>
+          </div>
+          <div v-else class="replay-controls">
             <el-select v-model="selectedSectorForHistory" placeholder="选择板块" filterable class="control-select-wide" @change="onSectorHistoryChange">
               <el-option v-for="s in sectorList" :key="s.sector_code" :label="`${s.sector_name} (${s.sector_code})`" :value="s.sector_code" />
             </el-select>
@@ -77,7 +119,47 @@
         </el-tab-pane>
 
         <el-tab-pane label="策略叠加回放" name="strategyOverlay">
-          <div class="replay-controls">
+          <div v-if="bp.isMobile.value" class="m-filter-form">
+            <div class="m-filter-row">
+              <label>日期范围</label>
+              <div class="m-filter-range">
+                <el-date-picker v-model="overlayDateRange[0]" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" :editable="false" size="small" />
+                <span>至</span>
+                <el-date-picker v-model="overlayDateRange[1]" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" :editable="false" size="small" />
+              </div>
+            </div>
+            <div class="m-filter-row">
+              <label>策略类型</label>
+              <el-select v-model="overlayStrategyType" placeholder="选择策略" size="small">
+                <el-option label="激进轮动" value="AGGRESSIVE" />
+                <el-option label="稳健轮动" value="MODERATE" />
+                <el-option label="保守轮动" value="CONSERVATIVE" />
+              </el-select>
+            </div>
+            <div class="m-filter-row">
+              <label>初始资金</label>
+              <el-input-number v-model="overlayCapital" :min="100000" :max="100000000" :step="100000" :controls="false" size="small" />
+            </div>
+            <div class="m-filter-row">
+              <label>自动寻优</label>
+              <el-checkbox v-model="autoOptimize" :disabled="overlayLoading" />
+            </div>
+            <div v-if="autoOptimize" class="m-filter-row">
+              <label>试验次数</label>
+              <el-input-number v-model="nTrials" :min="20" :max="200" :step="10" size="small" />
+            </div>
+            <div class="m-filter-actions">
+              <el-button type="primary" @click="loadStrategyOverlay" :loading="overlayLoading">
+                {{ autoOptimize ? '自动寻优' : '运行策略回放' }}
+              </el-button>
+            </div>
+            <el-tag v-if="overlayLoading && autoOptimize" size="small" type="warning">
+              寻优进度: {{ optimizationProgress }}/{{ totalCombinations }}
+              （{{ nTrials }} 次试验 + 1 次样本外验证）
+              ({{ totalCombinations > 0 ? Math.round(optimizationProgress / totalCombinations * 100) : 0 }}%)
+            </el-tag>
+          </div>
+          <div v-else class="replay-controls">
             <el-date-picker
               v-model="overlayDateRange"
               type="daterange"
@@ -1009,7 +1091,11 @@ function stepForward() {
 
 function toggleAutoPlay() {
   if (autoPlaying.value) { stopAutoPlay() } else {
-    if (!selectedDate.value) { ElMessage.warning('请先加载某日数据'); return }
+    if (availableDates.value.length === 0) { ElMessage.warning('暂无可回放日期'); return }
+    // 默认加载时停在最后一天，直接播放会立即判定结束。从头开始才有回放效果。
+    if (currentDateIndex.value >= availableDates.value.length - 1) {
+      currentDateIndex.value = -1
+    }
     autoPlaying.value = true; autoPlayStep()
   }
 }
@@ -2156,6 +2242,23 @@ init()
   margin-top: 10px;
   justify-content: flex-end;
 }
+/* 移动端日期步进器：前一日 / 日历 / 后一日 合成一行 */
+.m-date-stepper {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+
+  .el-button {
+    flex: 0 0 auto;
+    margin-left: 0;
+    padding: 0 10px;
+    white-space: nowrap;
+  }
+  :deep(.el-date-editor) { flex: 1 1 auto; min-width: 0; width: auto; }
+}
+
 .replay-controls {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0;
 }

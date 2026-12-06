@@ -1,8 +1,41 @@
 <template>
   <div class="signals-page">
     <!-- 筛选条件 -->
-    <div class="page-card">
-      <el-form :inline="true" :model="filterForm" size="default" class="filter-form">
+    <div class="page-card m-filter-card">
+      <div class="card-header">
+        <span class="card-title">交易信号筛选</span>
+      </div>
+      <div v-if="isMobile" class="m-filter-form">
+        <div class="m-filter-row">
+          <label>策略类型</label>
+          <el-select v-model="filterForm.strategyType" size="small" placeholder="请选择策略">
+            <el-option label="全部" value="ALL" />
+            <el-option label="激进轮动" value="AGGRESSIVE" />
+            <el-option label="稳健轮动" value="MODERATE" />
+            <el-option label="保守轮动" value="CONSERVATIVE" />
+          </el-select>
+        </div>
+        <div class="m-filter-row">
+          <label>信号方向</label>
+          <el-select v-model="filterForm.direction" size="small" placeholder="请选择方向">
+            <el-option label="全部" value="ALL" />
+            <el-option label="买入" value="BUY" />
+            <el-option label="卖出" value="SELL" />
+          </el-select>
+        </div>
+        <div class="m-filter-row">
+          <label>日期范围</label>
+          <div class="m-filter-range">
+            <el-date-picker v-model="dateRange[0]" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" :editable="false" size="small" />
+            <span>至</span>
+            <el-date-picker v-model="dateRange[1]" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" :editable="false" size="small" />
+          </div>
+        </div>
+        <div class="m-filter-actions">
+          <el-button type="primary" @click="fetchSignals">查询</el-button>
+        </div>
+      </div>
+      <el-form v-else :inline="true" :model="filterForm" size="default" class="filter-form">
         <el-form-item label="策略类型">
           <el-select v-model="filterForm.strategyType" style="width: 140px" placeholder="请选择策略">
             <el-option label="全部" value="ALL" />

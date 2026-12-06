@@ -1,10 +1,10 @@
 <template>
   <div class="review-page">
     <!-- 概览 -->
-    <div class="page-card">
+    <div class="page-card m-filter-card">
       <div class="card-header">
         <span class="card-title">策略复盘</span>
-        <div class="header-actions">
+        <div v-if="!isMobile" class="header-actions">
           <el-select v-model="horizonDays" size="small" class="ctrl-horizon">
             <el-option v-for="h in horizons" :key="h" :label="`持有 ${h} 交易日`" :value="h" />
           </el-select>
@@ -18,6 +18,27 @@
             class="ctrl-daterange" :editable="false" />
           <el-button type="primary" size="small" :loading="loading" @click="loadPerformance">查询</el-button>
           <el-button size="small" :loading="backfilling" @click="runBackfill">回填收益</el-button>
+        </div>
+      </div>
+
+      <div v-if="isMobile" class="m-filter-form">
+        <div class="m-filter-row">
+          <label>持有天数</label>
+          <el-select v-model="horizonDays" size="small">
+            <el-option v-for="h in horizons" :key="h" :label="`持有 ${h} 交易日`" :value="h" />
+          </el-select>
+        </div>
+        <div class="m-filter-row">
+          <label>日期范围</label>
+          <div class="m-filter-range">
+            <el-date-picker v-model="dateRange[0]" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" :editable="false" size="small" />
+            <span>至</span>
+            <el-date-picker v-model="dateRange[1]" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" :editable="false" size="small" />
+          </div>
+        </div>
+        <div class="m-filter-actions">
+          <el-button :loading="backfilling" @click="runBackfill">回填收益</el-button>
+          <el-button type="primary" :loading="loading" @click="loadPerformance">查询</el-button>
         </div>
       </div>
 
