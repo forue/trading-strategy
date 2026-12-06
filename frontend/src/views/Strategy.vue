@@ -1,81 +1,175 @@
 <template>
   <div class="strategy-page">
-    <!-- 三档策略卡片：桌面网格，移动端横向吸附滑动便于对比 -->
-    <div ref="cardsRef" class="strategy-cards" @scroll.passive="onCardsScroll">
-      <div v-for="strategy in strategies" :key="strategy.type" class="strategy-card" :class="strategy.type.toLowerCase()">
+    <!-- 三档策略卡片：桌面网格，移动端横向吸附滑动便于对比；默认只展示概要，编辑走底部弹框 -->
+    <div class="strategy-cards-wrap">
+      <div ref="cardsRef" class="strategy-cards" @scroll.passive="onCardsScroll">
+        <div v-for="strategy in strategies" :key="strategy.type" class="strategy-card" :class="strategy.type.toLowerCase()">
+          <button type="button" class="card-edit-dot" :aria-label="`编辑${strategy.name}`" @click="openEditor(strategy)" />
           <div class="strategy-header">
             <el-icon :size="32"><component :is="strategy.icon" /></el-icon>
             <h3>{{ strategy.name }}</h3>
             <el-tag :type="strategy.tagType" size="small">{{ strategy.riskLevel }}</el-tag>
           </div>
           <p class="strategy-desc">{{ strategy.description }}</p>
-
-          <el-form label-width="100px" size="small">
-            <el-form-item label="选取前N名">
-              <el-input-number v-model="strategy.params.top_n" :min="1" :max="10" />
-            </el-form-item>
-            <el-form-item label="最大仓位">
-              <el-slider v-model="strategy.params.max_position_pct" :min="10" :max="100" :step="5" show-stops format-tooltip="(v) => v + '%'" />
-            </el-form-item>
-            <el-form-item label="持有天数">
-              <el-input-number v-model="strategy.params.hold_days" :min="1" :max="30" />
-            </el-form-item>
-            <el-form-item label="止损比例">
-              <el-input-number v-model="strategy.params.stop_loss_pct" :min="1" :max="20" :step="0.5" />
-            </el-form-item>
-            <el-form-item v-if="strategy.type === 'CONSERVATIVE'" label="估值分位上限">
-              <el-input-number v-model="strategy.params.valuation_pct_max" :min="10" :max="90" :step="5" />
-            </el-form-item>
-            <!-- 交易成本设置 -->
-            <el-form-item label="佣金费率">
-              <el-input-number v-model="strategy.params.commission_rate_pct" :min="0.1" :max="5" :step="0.1" :precision="2" />
-              <span class="unit">‰ (千分之)</span>
-            </el-form-item>
-            <el-form-item label="印花税率">
-              <el-input-number v-model="strategy.params.stamp_tax_rate_pct" :min="0.1" :max="5" :step="0.1" :precision="2" />
-              <span class="unit">‰ (千分之)</span>
-            </el-form-item>
-            <el-form-item label="滑点费率">
-              <el-input-number v-model="strategy.params.slippage_rate_pct" :min="0.1" :max="5" :step="0.1" :precision="2" />
-              <span class="unit">‰ (千分之)</span>
-            </el-form-item>
-          </el-form>
-
-          <div class="strategy-actions">
-            <el-button type="primary" @click="saveStrategy(strategy)">保存配置</el-button>
-            <el-button type="warning" plain @click="resetStrategy(strategy)">恢复默认</el-button>
+          <div class="inline-summary strategy-summary">
+            <span>选股 <b>Top {{ strategy.params.top_n }}</b></span>
+            <span>仓位 <b>{{ strategy.params.max_position_pct }}%</b></span>
+            <span>持有 <b>{{ strategy.params.hold_days }}日</b></span>
+            <span>止损 <b>{{ strategy.params.stop_loss_pct }}%</b></span>
+            <span v-if="strategy.type === 'CONSERVATIVE'">估值 <b>≤{{ strategy.params.valuation_pct_max }}%</b></span>
           </div>
+        </div>
+      </div>
+
+      <!-- 滑动指针：叠在卡片区域底部内部，不额外占一行 -->
+      <nav class="strategy-dots" aria-label="策略卡片切换">
+        <button
+          v-for="(strategy, i) in strategies"
+          :key="strategy.type"
+          type="button"
+          :class="{ active: i === activeCard }"
+          :aria-label="`查看${strategy.name}`"
+          :aria-current="i === activeCard ? 'true' : undefined"
+          @click="scrollToCard(i)"
+        />
+      </nav>
+    </div>
+
+    <!-- 交易成本：三档策略共用一份，默认概要展示，点击圆环点编辑 -->
+    <div class="page-card page-section trade-cost-card">
+      <button type="button" class="card-edit-dot" aria-label="编辑交易成本" @click="openCostEditor" />
+      <div class="card-header">
+        <span class="card-title">交易成本 · 通用设置</span>
+      </div>
+      <p class="trade-cost-desc">佣金、印花税与滑点为三档策略共用参数，保存后对所有策略生效。</p>
+      <div class="inline-summary trade-cost-summary">
+        <span>佣金 <b>{{ tradeCost.commission_pct }}‰</b></span>
+        <span>印花 <b>{{ tradeCost.stamp_tax_pct }}‰</b></span>
+        <span>滑点 <b>{{ tradeCost.slippage_pct }}‰</b></span>
       </div>
     </div>
 
-    <nav class="strategy-dots" aria-label="策略卡片切换">
-      <button
-        v-for="(strategy, i) in strategies"
-        :key="strategy.type"
-        type="button"
-        :class="{ active: i === activeCard }"
-        :aria-label="`查看${strategy.name}`"
-        :aria-current="i === activeCard ? 'true' : undefined"
-        @click="scrollToCard(i)"
-      />
-    </nav>
+    <!-- 底部编辑弹框：策略与通用交易成本共用，可跟手下拉退出 -->
+    <Teleport to="body">
+      <div v-if="sheetVisible" class="sheet-overlay" @click.self="closeEditor">
+        <div ref="sheetPanelRef" class="sheet-panel"
+          :style="{ transform: `translateY(${sheetY}px)`, transition: sheetTransition }"
+          @touchstart.passive="onSheetTouchStart"
+          @touchmove.passive="onSheetTouchMove"
+          @touchend.passive="onSheetTouchEnd">
+          <div class="sheet-drag-zone">
+            <div class="sheet-handle" />
+            <span class="sheet-drag-title">{{ sheetMode === 'cost' ? '交易成本 · 编辑' : `${editingStrategy?.name} · 编辑配置` }}</span>
+          </div>
+          <div v-if="sheetMode === 'cost'" class="sheet-body">
+            <div class="trade-cost-form">
+              <div class="cost-item">
+                <label>佣金费率</label>
+                <el-input-number v-model="tradeCost.commission_pct" :min="0.1" :max="5" :step="0.1" :precision="2" />
+                <span class="unit">‰ (千分之)</span>
+              </div>
+              <div class="cost-item">
+                <label>印花税率</label>
+                <el-input-number v-model="tradeCost.stamp_tax_pct" :min="0.1" :max="5" :step="0.1" :precision="2" />
+                <span class="unit">‰ (千分之)</span>
+              </div>
+              <div class="cost-item">
+                <label>滑点费率</label>
+                <el-input-number v-model="tradeCost.slippage_pct" :min="0.1" :max="5" :step="0.1" :precision="2" />
+                <span class="unit">‰ (千分之)</span>
+              </div>
+            </div>
+            <p class="sheet-cost-hint">保存后对所有策略生效。</p>
+            <div class="sheet-actions">
+              <el-button @click="closeEditor">取消</el-button>
+              <el-button type="primary" :loading="savingCost" @click="saveTradeCost">保存配置</el-button>
+              <el-button type="warning" plain @click="resetTradeCost">恢复默认</el-button>
+            </div>
+          </div>
+          <div v-else-if="editingStrategy" class="sheet-body">
+            <el-form label-width="100px" size="small">
+              <el-form-item label="选取前N名">
+                <el-input-number v-model="editingStrategy.params.top_n" :min="1" :max="10" />
+              </el-form-item>
+              <el-form-item label="最大仓位">
+                <el-slider v-model="editingStrategy.params.max_position_pct" :min="10" :max="100" :step="5" show-stops :format-tooltip="(v: number) => v + '%'" />
+              </el-form-item>
+              <el-form-item label="持有天数">
+                <el-input-number v-model="editingStrategy.params.hold_days" :min="1" :max="30" />
+              </el-form-item>
+              <el-form-item label="止损比例">
+                <el-input-number v-model="editingStrategy.params.stop_loss_pct" :min="1" :max="20" :step="0.5" />
+              </el-form-item>
+              <el-form-item v-if="editingStrategy.type === 'CONSERVATIVE'" label="估值分位上限">
+                <el-input-number v-model="editingStrategy.params.valuation_pct_max" :min="10" :max="90" :step="5" />
+              </el-form-item>
+            </el-form>
+            <p class="sheet-cost-hint">交易成本为通用设置，可在「交易成本」卡片右上角圆环点进入编辑。</p>
+            <div class="sheet-actions">
+              <el-button @click="closeEditor">取消</el-button>
+              <el-button type="primary" @click="saveStrategy(editingStrategy)">保存配置</el-button>
+              <el-button type="warning" plain @click="resetStrategy(editingStrategy)">恢复默认</el-button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 回测区域 -->
-    <div class="page-card page-section">
+    <div class="page-card page-section backtest-card">
       <div class="card-header">
         <span class="card-title">策略回测</span>
         <div class="backtest-header-right">
-          <el-tag v-if="dataAvailability.has_data" size="small" type="success">
-            数据范围: {{ dataAvailability.min_date }} ~ {{ dataAvailability.max_date }}
-          </el-tag>
-          <el-tag v-else size="small" type="danger">无历史数据</el-tag>
+          <span class="bt-tag-slot">
+            <el-tag v-if="dataAvailability.has_data" size="small" type="success" :title="`数据范围: ${dataAvailability.min_date} ~ ${dataAvailability.max_date}`">
+              <span class="bt-range-desktop">数据范围: {{ dataAvailability.min_date }} ~ {{ dataAvailability.max_date }}</span>
+              <span class="bt-range-mobile">{{ dataAvailability.min_date.slice(2) }} ~ {{ dataAvailability.max_date.slice(2) }}</span>
+            </el-tag>
+            <el-tag v-else size="small" type="danger">无历史数据</el-tag>
+          </span>
           <el-button size="small" :loading="collecting" @click="collectHistoryData" type="warning">
             {{ collecting ? '采集中...' : '采集历史数据' }}
           </el-button>
         </div>
       </div>
       <el-alert v-if="!dataAvailability.has_data" title="暂无历史数据，请先点击「采集历史数据」按钮获取数据后再进行回测" type="warning" :closable="false" show-icon style="margin-bottom: 16px;" />
-      <el-form :inline="true" :model="backtestForm" size="default">
+      <!-- 移动端：标题与控件一行，起止时间合并 + 快捷范围 -->
+      <div v-if="isMobile" class="m-backtest-form">
+        <div class="m-bf-row">
+          <label>策略类型</label>
+          <el-select v-model="backtestForm.strategyType" size="small">
+            <el-option label="激进轮动" value="AGGRESSIVE" />
+            <el-option label="稳健轮动" value="MODERATE" />
+            <el-option label="保守轮动" value="CONSERVATIVE" />
+          </el-select>
+        </div>
+        <div class="m-bf-row">
+          <label>起止时间</label>
+          <div class="m-bt-range">
+            <el-date-picker v-model="backtestForm.startDate" type="date" value-format="YYYY-MM-DD" placeholder="开始时间" :editable="false" size="small" />
+            <span>至</span>
+            <el-date-picker v-model="backtestForm.endDate" type="date" value-format="YYYY-MM-DD" placeholder="结束时间" :editable="false" size="small" />
+          </div>
+        </div>
+        <div class="m-bt-quick">
+          <el-button
+            v-for="q in quickRanges"
+            :key="q.months"
+            size="small"
+            :type="activeQuickRange === q.months ? 'primary' : 'default'"
+            :plain="activeQuickRange !== q.months"
+            @click="setBacktestRange(q.months)"
+          >{{ q.label }}</el-button>
+        </div>
+        <div class="m-bf-row">
+          <label>初始资金(万)</label>
+          <el-input-number v-model="backtestForm.initialCapital" :min="10" :max="10000" size="small" />
+        </div>
+        <el-button class="m-bt-submit" type="primary" :loading="backtesting" :disabled="!dataAvailability.has_data" @click="runBacktest">开始回测</el-button>
+      </div>
+
+      <!-- 桌面端：inline 表单自动换行 -->
+      <el-form v-else :inline="true" :model="backtestForm" size="default">
         <el-form-item label="策略类型">
           <el-select v-model="backtestForm.strategyType" style="width: 140px">
             <el-option label="激进轮动" value="AGGRESSIVE" />
@@ -310,7 +404,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, nextTick, onBeforeUnmount } from 'vue'
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
 import { LineChart } from 'echarts/charts'
@@ -375,9 +469,6 @@ interface StrategyState {
     stop_loss_pct: number
     capital_pct: number
     valuation_pct_max: number
-    commission_rate_pct: number
-    stamp_tax_rate_pct: number
-    slippage_rate_pct: number
   }
 }
 
@@ -385,19 +476,28 @@ const strategies = reactive<StrategyState[]>([
   {
     type: 'AGGRESSIVE', name: '激进轮动策略', icon: 'Lightning', tagType: 'danger', riskLevel: '高风险',
     description: '仅取资金强度前2名板块，满仓轮换，持有周期1-3日，追求最大收益',
-    params: { top_n: 2, max_position_pct: 100, hold_days: 3, stop_loss_pct: 5, capital_pct: 50, valuation_pct_max: 100, commission_rate_pct: 0.3, stamp_tax_rate_pct: 1.0, slippage_rate_pct: 1.0 },
+    params: { top_n: 2, max_position_pct: 100, hold_days: 3, stop_loss_pct: 5, capital_pct: 50, valuation_pct_max: 100 },
   },
   {
     type: 'MODERATE', name: '稳健轮动策略', icon: 'Odometer', tagType: 'warning', riskLevel: '中风险',
     description: '取资金强度+指数相对强弱综合前3名，半仓分散，持有周期5日',
-    params: { top_n: 3, max_position_pct: 50, hold_days: 5, stop_loss_pct: 3, capital_pct: 30, valuation_pct_max: 100, commission_rate_pct: 0.3, stamp_tax_rate_pct: 1.0, slippage_rate_pct: 1.0 },
+    params: { top_n: 3, max_position_pct: 50, hold_days: 5, stop_loss_pct: 3, capital_pct: 30, valuation_pct_max: 100 },
   },
   {
     type: 'CONSERVATIVE', name: '保守轮动策略', icon: 'Shield', tagType: 'success', riskLevel: '低风险',
     description: '取资金持续流入且估值分位低于50%的板块，仓位上限30%，注重安全边际',
-    params: { top_n: 5, max_position_pct: 30, hold_days: 10, stop_loss_pct: 2, capital_pct: 20, valuation_pct_max: 50, commission_rate_pct: 0.3, stamp_tax_rate_pct: 1.0, slippage_rate_pct: 1.0 },
+    params: { top_n: 5, max_position_pct: 30, hold_days: 10, stop_loss_pct: 2, capital_pct: 20, valuation_pct_max: 50 },
   },
 ])
+
+// 交易成本为三档策略共用参数：前端只维护一份，保存时同步写入三档策略配置
+// （后端 PUT /configs/{id} 为合并式更新，只提交成本字段不会覆盖其他参数）
+const tradeCost = reactive({
+  commission_pct: 0.3,
+  stamp_tax_pct: 1.0,
+  slippage_pct: 1.0,
+})
+const savingCost = ref(false)
 
 const backtesting = ref(false)
 // 当前正在执行的回测任务：发起后由进度卡片展示，结束即收起
@@ -422,12 +522,56 @@ const backtestStageText = computed(() => {
 const collecting = ref(false)
 const backtestResult = ref<any>(null)
 const dataAvailability = reactive({ has_data: false, min_date: '', max_date: '' })
+
+// 刷新时先用上次成功获取的数据范围渲染标签，避免「无历史数据」→「数据范围」突变产生视觉抖动
+const DATA_AVAILABILITY_KEY = 'strategy.dataAvailability'
+try {
+  const saved = JSON.parse(localStorage.getItem(DATA_AVAILABILITY_KEY) || 'null')
+  if (saved) {
+    dataAvailability.has_data = saved.has_data === true
+    dataAvailability.min_date = saved.min_date || ''
+    dataAvailability.max_date = saved.max_date || ''
+  }
+} catch {
+  // 缓存损坏时保持默认空状态
+}
+
 const backtestForm = reactive({
   strategyType: 'MODERATE',
   startDate: dayjs().subtract(1, 'year').format('YYYY-MM-DD'),
   endDate: dayjs().format('YYYY-MM-DD'),
   initialCapital: 100,
 })
+
+// 移动端回测快捷时间范围：以结束日期为终点往前推
+const quickRanges = [
+  { label: '一个月', months: 1 },
+  { label: '3个月', months: 3 },
+  { label: '半年', months: 6 },
+  { label: '1年', months: 12 },
+  { label: '2年', months: 24 },
+]
+
+const activeQuickRange = computed(() => {
+  const { startDate, endDate } = backtestForm
+  if (!startDate || !endDate) return null
+  const end = dayjs(endDate)
+  if (!end.isValid()) return null
+  return quickRanges.find(q => end.subtract(q.months, 'month').format('YYYY-MM-DD') === startDate)?.months ?? null
+})
+
+function setBacktestRange(months: number) {
+  let end = dayjs(backtestForm.endDate || dayjs().format('YYYY-MM-DD'))
+  if (dataAvailability.has_data && dataAvailability.max_date && end.isAfter(dataAvailability.max_date)) {
+    end = dayjs(dataAvailability.max_date)
+  }
+  let start = end.subtract(months, 'month')
+  if (dataAvailability.has_data && dataAvailability.min_date && start.isBefore(dataAvailability.min_date)) {
+    start = dayjs(dataAvailability.min_date)
+  }
+  backtestForm.startDate = start.format('YYYY-MM-DD')
+  backtestForm.endDate = end.format('YYYY-MM-DD')
+}
 
 // 检查数据可用性
 async function checkDataAvailability() {
@@ -436,6 +580,15 @@ async function checkDataAvailability() {
     dataAvailability.has_data = data.has_data
     dataAvailability.min_date = data.min_date || ''
     dataAvailability.max_date = data.max_date || ''
+    try {
+      localStorage.setItem(DATA_AVAILABILITY_KEY, JSON.stringify({
+        has_data: dataAvailability.has_data,
+        min_date: dataAvailability.min_date,
+        max_date: dataAvailability.max_date,
+      }))
+    } catch {
+      // 隐私模式下不可写，不影响本次请求
+    }
     // 如果有数据，自动调整日期范围到可用范围
     if (data.has_data && data.min_date && data.max_date) {
       if (backtestForm.startDate < data.min_date) {
@@ -484,16 +637,10 @@ function applyBackendParams(strategy: StrategyState, cfg: any) {
   if (p.valuation_pct_max != null) {
     strategy.params.valuation_pct_max = p.valuation_pct_max
   }
-  // 交易成本参数：后端小数转千分比
-  if (p.commission_rate != null) {
-    strategy.params.commission_rate_pct = p.commission_rate * 1000
-  }
-  if (p.stamp_tax_rate != null) {
-    strategy.params.stamp_tax_rate_pct = p.stamp_tax_rate * 1000
-  }
-  if (p.slippage_rate != null) {
-    strategy.params.slippage_rate_pct = p.slippage_rate * 1000
-  }
+  // 交易成本为通用设置：三档策略里存的是同一份值，读到哪份都一致
+  if (p.commission_rate != null) tradeCost.commission_pct = p.commission_rate * 1000
+  if (p.stamp_tax_rate != null) tradeCost.stamp_tax_pct = p.stamp_tax_rate * 1000
+  if (p.slippage_rate != null) tradeCost.slippage_pct = p.slippage_rate * 1000
 }
 
 // 从后端加载已保存的策略配置
@@ -552,10 +699,6 @@ async function saveStrategy(strategy: StrategyState) {
         max_position: strategy.params.max_position_pct / 100,
         hold_days: strategy.params.hold_days,
         stop_loss: strategy.params.stop_loss_pct / 100,
-        // 交易成本参数：前端使用千分比，后端使用小数
-        commission_rate: strategy.params.commission_rate_pct / 1000,
-        stamp_tax_rate: strategy.params.stamp_tax_rate_pct / 1000,
-        slippage_rate: strategy.params.slippage_rate_pct / 1000,
         ...(strategy.type === 'CONSERVATIVE' ? { valuation_pct_max: strategy.params.valuation_pct_max } : {}),
       },
     })
@@ -564,6 +707,161 @@ async function saveStrategy(strategy: StrategyState) {
     ElMessage.error('保存失败')
   }
 }
+
+// 保存通用交易成本：后端按策略存 params，合并式更新只覆盖成本字段，故写三份保持一致
+async function saveTradeCost() {
+  savingCost.value = true
+  try {
+    const costParams = {
+      commission_rate: tradeCost.commission_pct / 1000,
+      stamp_tax_rate: tradeCost.stamp_tax_pct / 1000,
+      slippage_rate: tradeCost.slippage_pct / 1000,
+    }
+    await Promise.all(strategies.map(s => strategyApi.updateConfig(STRATEGY_ID_MAP[s.type], {
+      strategy_type: s.type as any,
+      name: s.name,
+      is_active: true,
+      params: costParams,
+    })))
+    ElMessage.success('交易成本通用设置已保存')
+  } catch {
+    ElMessage.error('保存失败')
+  } finally {
+    savingCost.value = false
+  }
+}
+
+async function resetTradeCost() {
+  try {
+    await ElMessageBox.confirm('确定将交易成本恢复为默认值吗？', '恢复默认', {
+      type: 'warning',
+      confirmButtonText: '恢复默认',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  tradeCost.commission_pct = 0.3
+  tradeCost.stamp_tax_pct = 1.0
+  tradeCost.slippage_pct = 1.0
+  await saveTradeCost()
+}
+
+// ============ 策略编辑底部弹框 ============
+// 弹出用带回弹的非线性曲线；下拉退出用快出曲线；跟手拖动期间禁用过渡
+const SHEET_OPEN_EASE = 'transform 0.46s cubic-bezier(0.34, 1.42, 0.64, 1)'
+const SHEET_CLOSE_EASE = 'transform 0.28s cubic-bezier(0.4, 0, 1, 1)'
+const SHEET_SNAP_EASE = 'transform 0.34s cubic-bezier(0.34, 1.42, 0.64, 1)'
+const SHEET_FAST_VELOCITY = 0.45  // px/ms，超过即视为快滑退出
+
+const sheetVisible = ref(false)
+const sheetMode = ref<'strategy' | 'cost'>('strategy')
+const sheetY = ref(0)
+const sheetTransition = ref(SHEET_OPEN_EASE)
+const sheetPanelRef = ref<HTMLElement | null>(null)
+const editingStrategy = ref<StrategyState | null>(null)
+
+let sheetDragActive = false
+let dragStartY = 0
+let dragLastY = 0
+let dragLastTime = 0
+let dragVelocity = 0
+let closeTimer: number | undefined
+
+// 策略与交易成本弹框共用：先无动画放到屏幕外，下一帧再带回弹弹到 0
+function showSheet() {
+  if (closeTimer !== undefined) {
+    window.clearTimeout(closeTimer)
+    closeTimer = undefined
+  }
+  sheetVisible.value = true
+  document.body.style.overflow = 'hidden'
+  sheetTransition.value = 'none'
+  sheetY.value = window.innerHeight
+  nextTick(() => {
+    sheetY.value = sheetPanelRef.value?.offsetHeight ?? window.innerHeight
+    requestAnimationFrame(() => {
+      sheetTransition.value = SHEET_OPEN_EASE
+      sheetY.value = 0
+    })
+  })
+}
+
+function openEditor(strategy: StrategyState) {
+  sheetMode.value = 'strategy'
+  editingStrategy.value = strategy
+  showSheet()
+}
+
+function openCostEditor() {
+  sheetMode.value = 'cost'
+  editingStrategy.value = null
+  showSheet()
+}
+
+function closeEditor() {
+  const h = sheetPanelRef.value?.offsetHeight ?? window.innerHeight
+  sheetTransition.value = SHEET_CLOSE_EASE
+  sheetY.value = h
+  closeTimer = window.setTimeout(() => {
+    sheetVisible.value = false
+    editingStrategy.value = null
+    document.body.style.overflow = ''
+    closeTimer = undefined
+  }, 300)
+}
+
+function onSheetTouchStart(e: TouchEvent) {
+  sheetDragActive = true
+  dragStartY = e.touches[0].clientY
+  dragLastY = dragStartY
+  dragLastTime = performance.now()
+  dragVelocity = 0
+  sheetTransition.value = 'none'
+}
+
+function onSheetTouchMove(e: TouchEvent) {
+  if (!sheetDragActive) return
+  const y = e.touches[0].clientY
+  const dy = y - dragStartY
+  // 向上推只给少量阻尼反馈；向下则完全跟手
+  sheetY.value = dy < 0 ? Math.max(-28, dy * 0.12) : dy
+  const now = performance.now()
+  if (now > dragLastTime) {
+    dragVelocity = (y - dragLastY) / (now - dragLastTime)
+    dragLastY = y
+    dragLastTime = now
+  }
+}
+
+function onSheetTouchEnd(e: TouchEvent) {
+  if (!sheetDragActive) return
+  sheetDragActive = false
+  const now = performance.now()
+  const endY = e.changedTouches[0]?.clientY ?? dragLastY
+  const idleMs = now - dragLastTime
+  // 快滑的甩动速度采自最后一次 touchmove；touchend 时手指通常已停住，
+  // 直接用 changedTouches 重算会把甩动速度抹成 0。只有停住超过 80ms 才判定为放弃甩动
+  if (idleMs > 80) {
+    dragVelocity = 0
+  } else if (Math.abs(endY - dragLastY) > 1 && idleMs > 0) {
+    dragVelocity = (endY - dragLastY) / idleMs
+  }
+  const h = sheetPanelRef.value?.offsetHeight ?? window.innerHeight
+  const dy = sheetY.value
+  // 快滑直接退出；慢滑跟手拉过三分之一高度也退出；否则回弹复位
+  if ((dragVelocity > SHEET_FAST_VELOCITY && dy > 16) || dy > h * 0.32) {
+    closeEditor()
+  } else {
+    sheetTransition.value = SHEET_SNAP_EASE
+    sheetY.value = 0
+  }
+}
+
+onBeforeUnmount(() => {
+  document.body.style.overflow = ''
+  if (closeTimer !== undefined) window.clearTimeout(closeTimer)
+})
 
 // 回测改为「提交任务 + 轮询」：单次算完要十几秒，同步请求在手机切换网络时
 // 会被浏览器断开并重发，导致后端重复计算、历史里出现两条一样的记录。
@@ -622,16 +920,13 @@ async function runBacktest() {
   try {
     // 获取当前选中策略的参数
     const currentStrategy = strategies.find(s => s.type === backtestForm.strategyType)
+    // 交易成本不在此处提交：已从策略参数拆为通用设置，后端合并式回测会继承策略配置里保存的成本值
     const strategyParams = currentStrategy ? {
       top_n: currentStrategy.params.top_n,
       max_position: currentStrategy.params.max_position_pct / 100,
       hold_days: currentStrategy.params.hold_days,
       capital_pct: (currentStrategy.params.capital_pct || 30) / 100,  // 转换为小数，默认30%
       stop_loss: currentStrategy.params.stop_loss_pct / 100,
-      // 交易成本参数：前端使用千分比，后端使用小数
-      commission_rate: currentStrategy.params.commission_rate_pct / 1000,
-      stamp_tax_rate: currentStrategy.params.stamp_tax_rate_pct / 1000,
-      slippage_rate: currentStrategy.params.slippage_rate_pct / 1000,
       ...(currentStrategy.type === 'CONSERVATIVE' ? { valuation_pct_max: currentStrategy.params.valuation_pct_max } : {}),
     } : undefined
 
@@ -945,6 +1240,7 @@ const backtestChartOption = computed(() => {
 </script>
 
 <style lang="scss" scoped>
+.strategy-cards-wrap { position: relative; }
 /* 桌面三列网格；移动端由下方媒体查询改为横向吸附滑动 */
 .strategy-cards {
   display: grid;
@@ -952,6 +1248,33 @@ const backtestChartOption = computed(() => {
   gap: 20px;
 }
 .strategy-dots { display: none; }
+
+// 概要参数一排显示，用竖线分隔；策略卡与交易成本卡共用
+.inline-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0 6px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+
+  > span {
+    flex: 0 0 auto;
+    & + span::before {
+      content: '|';
+      margin-right: 6px;
+      color: var(--border-strong);
+    }
+  }
+  b {
+    margin-left: 2px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+  }
+}
 
 .strategy-card {
   position: relative;
@@ -975,10 +1298,137 @@ const backtestChartOption = computed(() => {
   &:hover { border-color: var(--accent-primary); }
   .strategy-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; h3 { margin: 0; font-size: 17px; color: var(--text-primary); } }
   .strategy-desc { color: var(--text-tertiary); font-size: 13px; margin-bottom: 16px; line-height: 1.6; }
-  .strategy-actions { display: flex; gap: 8px; margin-top: 16px; .el-button { flex: 1; } }
+}
+
+// 卡片右上角圆环点：点击打开编辑弹框
+.card-edit-dot {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid var(--border-strong);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+
+  &::after {
+    content: '';
+    position: absolute;
+    top: 50%; left: 50%;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--border-strong);
+    transform: translate(-50%, -50%);
+    transition: background-color var(--dur-fast) var(--ease);
+  }
+  &:hover, &:focus-visible {
+    border-color: var(--accent-primary);
+    &::after { background: var(--accent-primary); }
+  }
+  &:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+}
+
+.strategy-summary { margin-top: 2px; }
+
+/* ─── 交易成本通用设置 ─── */
+.trade-cost-card {
+  position: relative;
+  .trade-cost-desc { margin: 0 0 12px; font-size: 12px; color: var(--text-tertiary); }
+}
+
+/* 弹框内的成本编辑表单：单列排版，保证单位不被输入框挤压 */
+.trade-cost-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+
+  .cost-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+
+    label { flex: 0 0 72px; font-size: 13px; color: var(--text-secondary); }
+    :deep(.el-input-number) { flex: 1 1 auto; min-width: 0; }
+    .unit { flex: 0 0 auto; font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
+  }
+}
+
+/* ─── 编辑弹框：桌面居中，移动端由媒体查询改为底部弹出 ─── */
+.sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sheet-panel {
+  width: min(560px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+  will-change: transform;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.sheet-drag-zone {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 6px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+
+  &:active { cursor: grabbing; }
+  .sheet-handle {
+    width: 40px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--border-strong);
+  }
+  .sheet-drag-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+}
+.sheet-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 20px 20px;
+
+  .sheet-cost-hint { margin: 4px 0 12px; font-size: 12px; color: var(--text-tertiary); }
+  .sheet-actions { display: flex; gap: 8px; .el-button { flex: 1; margin-left: 0; } }
 }
 .backtest-header-right {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.bt-range-mobile { display: none; }
+// 标签插槽固定宽度：刷新时「无历史数据」→「数据范围」内容变化不推动后面的按钮
+.bt-tag-slot {
+  flex: 0 0 auto;
+  width: 216px;
+  display: inline-flex;
+
+  :deep(.el-tag) {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+// 回测卡片头部不画分割线，靠间距与内容分隔
+.backtest-card .card-header {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 /* ─── 当前回测任务卡片：外框流光表示任务仍在计算 ─── */
 .bt-task-card {
@@ -1104,6 +1554,76 @@ const backtestChartOption = computed(() => {
 .empty-portfolio { color: var(--text-tertiary); font-size: 13px; padding: 8px 0; }
 
 @media (max-width: 768px) {
+  .bt-range-desktop { display: none; }
+  .bt-range-mobile { display: inline; }
+  .bt-tag-slot { width: 128px; }
+
+  /* 移动端弹框回到底部弹出，保留跟手下拉 */
+  .sheet-overlay { align-items: flex-end; }
+  .sheet-panel {
+    border-radius: 18px 18px 0 0;
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.25);
+  }
+
+  /* 移动端回测表单：标题与控件同一行 */
+  .m-backtest-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 12px;
+
+    .m-bf-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+
+      > label {
+        flex: 0 0 80px;
+        font-size: 12px;
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+      :deep(.el-select),
+      :deep(.el-input-number) {
+        flex: 1 1 auto;
+        min-width: 0;
+        width: auto;
+      }
+    }
+    .m-bt-range {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+
+      :deep(.el-date-editor) {
+        flex: 1 1 auto;
+        min-width: 0;
+        width: auto;
+      }
+      > span { flex: 0 0 auto; font-size: 12px; color: var(--text-tertiary); }
+    }
+    .m-bt-quick {
+      display: flex;
+      gap: 6px;
+
+      :deep(.el-button) {
+        flex: 1 1 0;
+        min-width: 0;
+        margin-left: 0;
+        padding: 6px 2px;
+        font-size: 11px;
+      }
+    }
+    .m-bt-submit {
+      width: 100%;
+      margin-left: 0;
+      margin-top: 4px;
+    }
+  }
+
   /* 三张卡片横向吸附滑动，露出下一张边缘提示可滑动 */
   .strategy-cards {
     display: flex;
@@ -1122,7 +1642,7 @@ const backtestChartOption = computed(() => {
       min-width: 0;
       box-sizing: border-box;
       scroll-snap-align: start;
-      padding: 16px;
+      padding: 16px 16px 34px;
     }
   }
 
@@ -1130,7 +1650,15 @@ const backtestChartOption = computed(() => {
     display: flex;
     justify-content: center;
     gap: 6px;
-    margin: 2px 0 16px;
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    padding: 5px 10px;
+    border-radius: 11px;
+    background: var(--bg-surface);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
 
     button {
       width: 6px;
@@ -1245,7 +1773,17 @@ const backtestChartOption = computed(() => {
   .strategy-card { padding: 10px; border-radius: 8px; }
   .strategy-card .strategy-header { gap: 8px; margin-bottom: 8px; :deep(.el-icon) { font-size: 17px; } h3 { font-size: 13px; } }
   .strategy-card .strategy-desc { font-size: 11px; line-height: 1.5; margin-bottom: 10px; }
-  .strategy-card .strategy-actions { margin-top: 10px; gap: 6px; }
+  .card-edit-dot { top: 12px; right: 12px; width: 18px; height: 18px; &::after { width: 5px; height: 5px; } }
+  .inline-summary { gap: 0 4px; font-size: 10px; > span + span::before { margin-right: 4px; } b { font-size: 11px; } }
+  .trade-cost-form {
+    gap: 10px;
+    .cost-item {
+      gap: 6px;
+      label { flex-basis: 58px; font-size: 12px; }
+      .unit { font-size: 10px; }
+    }
+  }
+  .sheet-body { padding: 6px 14px 16px; }
   .backtest-result .result-item { padding: 7px 4px; span { font-size: 10px; margin-bottom: 3px; } strong { font-size: 13px; } }
   .backtest-chart { height: var(--chart-h-sm); margin-top: 10px; }
   .bt-task-card {
@@ -1258,12 +1796,41 @@ const backtestChartOption = computed(() => {
     .bt-task-foot { margin-top: 6px; font-size: 10px; }
   }
 
-  /* 数据范围是 el-tag（高 20），采集历史数据是 el-button（高 36），并排时规格不一致。
-     手机端改为卡片头纵向两行：tag 整行、按钮整行 */
-  .card-header { flex-wrap: wrap; row-gap: var(--ctrl-row-gap); }
-  .backtest-header-right { width: 100%; flex-direction: column; align-items: stretch; gap: 6px; }
-  .backtest-header-right .el-tag { font-size: 11px; height: auto; padding: 5px 8px; display: block; text-align: center; }
-  .backtest-header-right .el-button { width: 100%; margin-left: 0; }
+  /* 数据范围用短日期、按钮缩小，标题 + 数据范围 + 采集按钮同占一行 */
+  .backtest-card .card-header {
+    flex-wrap: nowrap;
+    gap: 6px;
+    .card-title { flex: 0 0 auto; font-size: 14px; white-space: nowrap; }
+  }
+  .backtest-header-right {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .backtest-header-right :deep(.el-tag) {
+    flex: 0 1 auto;
+    min-width: 0;
+    height: 22px;
+    line-height: 20px;
+    padding: 0 6px;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+  .backtest-header-right :deep(.el-button) {
+    flex: 0 0 auto;
+    width: auto;
+    height: 22px !important;
+    min-height: 22px !important;
+    margin-left: 0;
+    padding: 0 8px !important;
+    font-size: 11px;
+    white-space: nowrap;
+  }
 
   /* el-row 的负边距在手机上会把卡片顶出屏幕，这里归零 */
   :deep(.el-row) { margin-left: 0 !important; margin-right: 0 !important; }
@@ -1276,23 +1843,22 @@ const backtestChartOption = computed(() => {
   .backtest-result :deep(.el-row) { margin-left: -4px !important; margin-right: -4px !important; }
   .backtest-result :deep(.el-col) { padding-left: 4px !important; padding-right: 4px !important; }
 
-  /* 参数表单：标签上置，滑杆与数字框占满整行 */
-  .strategy-card :deep(.el-form-item) { flex-direction: column; align-items: stretch; margin-bottom: var(--ctrl-row-gap); }
-  .strategy-card :deep(.el-form-item__label) { width: auto !important; text-align: left; padding: 0 0 2px; height: auto; line-height: 1.4; font-size: 11px; }
-  /* 单位与控件同一行：控件可伸缩，单位固定不压缩（原先 width:100% 会把单位挤到下一行） */
-  .strategy-card :deep(.el-form-item__content) {
+  /* 弹框参数表单：标签上置，滑杆与数字框占满整行 */
+  .sheet-body :deep(.el-form-item) { flex-direction: column; align-items: stretch; margin-bottom: var(--ctrl-row-gap); }
+  .sheet-body :deep(.el-form-item__label) { width: auto !important; text-align: left; padding: 0 0 2px; height: auto; line-height: 1.4; font-size: 11px; }
+  /* 单位与控件同一行：控件可伸缩，单位固定不压缩 */
+  .sheet-body :deep(.el-form-item__content) {
     margin-left: 0 !important;
     flex-wrap: nowrap;
     align-items: center;
     gap: 6px;
   }
-  .strategy-card :deep(.el-input-number),
-  .strategy-card :deep(.el-slider) {
+  .sheet-body :deep(.el-input-number),
+  .sheet-body :deep(.el-slider) {
     flex: 1 1 auto;
     width: auto;
     min-width: 0;
   }
-  .strategy-card :deep(.unit) { flex: 0 0 auto; font-size: 10px; }
 
   .rebalance-group { padding: 8px; margin-bottom: 8px; }
   .rebalance-date-header .rebalance-date { font-size: 12px; }
