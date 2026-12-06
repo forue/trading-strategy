@@ -315,8 +315,10 @@ CSS 工具类：`.disabled-text`（置灰文本）、`.col-disabled`（表格列
 **任何前端改动必须先对照 `CLAUDE.md` User Rules 与视觉稿 `design-preview.html` (v7)，禁止回退到旧的「220px 深色侧栏 + 卡片网格」模式，也不要回到 v5 无边框方案（真实界面反馈看不清边界、分不清主次）。**
 
 - **导航**：桌面默认 200px 带文字侧栏（`.sidebar`，按业务域分组），可折叠为 60px 图标轨；移动端 56px 底部标签栏（`.bottom-tabs`，按业务域聚合为 5 组）+ 当前标签子导航（`.mobile-sub-nav`，同组页面切换）+ 右上角账号下拉（系统/账号类功能），**不设「更多」抽屉**。全部导航项必须可达，**严禁以简化为由删减导航项**
-- **顶栏**：取消独立 header，改用 `.page-context` 上下文行（页面标题 + 全局策略 + 紧凑图标），与页面同底色
+- **顶栏**：`.page-context` 无底色、无底边框（与页面同底色），桌面 min-height 64px，左侧页面标题 17px/600 + 副标题 11px，右侧是「策略选择 / 工具图标 / 账户」纯文字与图标，间距 6px。`.page-content` 顶部留 24px（桌面）/8px（移动端）；移动端 `.page-context` 水平 padding 必须为 0（它嵌在 `.page-content` 内，若再写 16px 会双重缩进，标题左边界变 32px 而卡片仍为 16px），加上 `.mobile-top-bar` 移动端 `padding-bottom: 8px`，避免无子导航页面（如工作台）顶部区域贴住首张卡片；实测策略胶囊到热力图卡片间距 8px。标题与用户胶囊垂直居中对齐（两者中心 y 一致）。桌面 sticky。**≤768px 改为两行 grid**：`grid-template-areas: 'title user' 'tools tools'`，第一行左标题右用户胶囊，第二行左策略胶囊、右风格/通知/AI 三图标（`.context-tools` 用 `justify-content: flex-end` + 策略胶囊 `margin-right: auto`，三图标紧靠右、间距 6px，**不与策略平均分布**）；`.context-actions` 用 `display: contents` 让子元素参与 grid。副标题隐藏。移动端子导航 `.mobile-sub-nav` 是纯文字 tab（gap 20px），只用颜色+字重区分选中态，**不画下划线、不用药丸胶囊**。顶部图标按钮无背景无边框，hover 只改颜色
+- **顶部胶囊**（2026-12-07）：策略与用户都改 999px 胶囊边框（透明底 + 1px `--border-primary`），**都不显示下拉箭头**——策略用 `:deep(.el-select__caret) { display: none }`，用户按钮直接不渲染 chevron 图标，但点击仍是 el-select / el-dropdown 下拉。策略胶囊 `width: fit-content; min-width: 88px` 按文字收缩（el-select 用 `width:auto` 会坍缩成 30px，必须用 fit-content + min-width），文字用 `:deep(.el-select__wrapper) { justify-content: center; gap: 0 }` + `:deep(.el-select__selected-item) { text-align: center !important }` + 内部 span 居中，三处缺一不可（EP 默认 space-between + gap 4px 偏左，且文字节点自身 `text-align: left` 会抵消外层居中）；用户胶囊 `max-width: 114px`（三个 34px 图标 + 两个 6px 间距）显示当前用户名，超出省略。移动端用户名字不再隐藏
 - **内容区**：轻量卡片 —— 白底 + 1px 边框 + 6px 圆角 + 24px 内边距 + 24px 区块间距，**无阴影**；卡片标题带 2px 主色短条区分主次，标题下方 1px 分隔线
+- **移动端筛选卡**（与策略页「策略回测」同款）：样式类统一在 `mobile.scss` 的 ≤768 段定义，各页面复用不重复写：`.m-filter-card` 让卡片头 `nowrap`、标题 `flex:0 0 auto`，右侧 `.m-filter-head-right` 放 22px 紧凑标签/按钮；`.m-filter-form` 内 `.m-filter-row` 为 `label` 左置固定 80px + 控件 `flex:1 1 auto; min-width:0` 横排，`.m-filter-range` 两个日期 picker 平分 + 「至」分隔，`.m-filter-actions` 按钮统一 `flex:1 1 0` 等宽（主按钮不再独占整行，单按钮时自然占满）。表单容器 `margin-bottom:14px` 与下方提示文案（el-alert / 空状态）拉开间距。页面模板用 `v-if="isMobile"` 渲染这套结构、桌面端保留原 el-form/header-actions（DataReplay 用 `bp.isMobile.value`），复用同一组 v-model 与事件，不改功能。已应用于交易信号、策略复盘（回填收益/查询等宽且回填在前）、因子分析、因子排名、数据回放全部 3 个 tab。其中「按日期回放」移动端另用 `.m-date-stepper`（页面 scoped）把「前一日 / 日历 / 后一日」合成一行，**必须包在 `.m-filter-row` 内并带左置 label「日期」**，与「板块」行同构（label 27→107、控件 115→363），否则整行左移 80px 产生错落感；加载按钮独占 `.m-filter-actions` 一行。日期范围、自动播放、播放间隔三个控件仅在桌面端保留（移动端隐藏，`init()` 仍按全量数据范围加载可用日期，卸载时仍 `stopAutoPlay()` 清理定时器）。自动播放从最后一天（默认加载态）启动时须先把 `currentDateIndex` 重置为 -1 再调 `autoPlayStep()`，否则会立即判定「回放已结束」而无效果
 - **KPI**：`.stat-grid` + `.stat-card` 为同规格轻量卡片，28px 等宽数字，无彩色图标块
 - **AI 面板**：`.ai-sidebar` 桌面 640px 浮层、移动 100vw 全屏；是唯一保留阴影的区域。宽度不可压缩（曾由 640px 误改为 400px，导致图表显示不完整）
 - **动效**：只动 `transform` / `opacity` / 颜色，时长只用 120ms / 200ms 两档，细则见 6.7
@@ -358,15 +360,35 @@ CSS 工具类：`.disabled-text`（置灰文本）、`.col-disabled`（表格列
 - 系统监控、系统设置与后台管理功能统一收进右上角账号下拉，不出现在底部标签与子导航中。
 - AI 助手只用顶部全局图标，不重复出现。
 - 移动端顶部快捷区 `.mobile-top-bar`（上下文行 + 子导航）放在 `.page-content` 内，随滚动自然滚出视野、回到顶部自动出现；滚动超过顶部区高度时显示 `.mobile-top-bar-handle` 箭头，贴右侧边缘（44×28，圆角在左），点击平滑滚回顶部。桌面端 `position: sticky` 常驻。路由切换时重置滚动位置。
+- **`.mobile-top-bar` / `.mobile-sub-nav` 的显示与定位规则必须成对定义在 `MainLayout.vue` 的 scoped 样式内**，不得迁到全局 `mobile.scss`：scoped 的同名规则（0,2,0）会压过全局（0,1,0）。把移动端的 `position: static` 放进全局会导致顶部栏仍为 sticky、不随滚动收起；把 `.mobile-sub-nav { display: flex }` 放进全局会被 scoped 的 `display: none` 压过，导致策略/分析页子标签整体消失。桌面 `padding-top: 24px`、移动端 `8px` + `padding-bottom: 8px` 同样放组件内；`.page-content` 的 `padding-top` 必须为 0，否则 sticky 元素只能贴在 content box 顶部，滚动内容会从顶部栏上方透出形成镂空（桌面/移动端都出现过）。
 - 收起/展开由滚动本身驱动，**不得改变滚动容器几何**：不再对 `.page-content` 施加 `transform` 或切换 `margin-bottom`，否则仅轻微溢出的页面（如缓存管理页）会在滚动时反复钳制位置，导致底部按钮无法滚到可见区。箭头显隐只动 `transform` 与 `opacity`，时长 `--dur-base`、缓动 `--ease`，`prefers-reduced-motion` 全局降级。
 - **浮层约束**：页面内 `el-dialog` / `el-drawer` 统一声明 `append-to-body`，挂到 body 避免被滚动容器裁剪。新增浮层时按此规则执行。
 - 原抽屉里的全部功能均已归入标签分组或账号下拉，无功能缺失。
 
 #### 6.6.2 AI 助手消息布局与导出
 
-- AI 回复（`.message.assistant`）改为纵向排列：头像（24px）在回复内容上方左对齐，`.content` 占满 100% 宽度；用户消息仍保持头像在右的 `row-reverse`。移动端不得用 `max-width:90%` 限制 AI 回复区。
-- 导出 Markdown：后端 `/api/ai/conversations/{id}/export` 返回裸文本，前端必须在请求上声明 `X-Raw-Response`，且 `request.ts` 的解包判断要放在 `{code,data}` 解构之前，否则会被误判为请求失败。
+- 消息区不渲染任何头像（用户与 AI 都不显示），`User` 图标导入一并移除。AI 回复 `.content.assistant` 占满 100% 宽度，用户消息右对齐。
+- 用户提问框 `.user-text` 用 `var(--accent-primary)` 背景 + `var(--text-inverse)` 文字，圆角 `16px 16px 4px 16px`（三边大圆角、右下角小圆角）；AI 回复正文 `.md-body`、`.thinking-block`、`.tool-call-block`、`.typing` 全部 `background: transparent`、无背景卡片。
+- 导出 Markdown：后端 `/api/ai/conversations/{id}/export` 返回裸文本，前端必须在请求上声明 `X-Raw-Response`，且 `request.ts` 的解包判断要放在 `{code,data}` 解构之前，否则会被误判为请求失败。后端 `Content-Disposition` 必须用 RFC 5987：`filename` 仅放 ASCII 回退名，`filename*=UTF-8''{quote(中文标题)}` 放真实文件名——中文标题直接写进 `filename` 会触发 Starlette 的 latin-1 编码错误（`500: 'latin-1' codec can't encode characters`），与手机/桌面端无关；标题中的 `\ / " \r \n` 要先替换掉防头注入。
 - 分享图片：`html2canvas` 前展开消息内部滚动区并等待图片/字体就绪；移动端 `scale` 降到 1.5 且直接下载（不走剪贴板），Blob URL 延迟 30 秒释放；截图失败时必须在 `finally` 中还原全部临时样式与注入节点。
+
+#### 6.6.3 AI 助手视觉风格（雪球风）
+
+2026-12-05 按雪球思考页重构 AI 助手，核心是「白底 + 浅灰圆角卡片 + 蓝色强调、零分割线」：
+- **容器背景**：`.chat-assistant` 必须用 `var(--bg-surface)`（亮色 #FFF / 暗色 #17171A），**不要用 `--bg-primary`/`--bg-page`**——后者与卡片底色 `--bg-secondary` 同值，会糊成一片
+- **零分割线**：`.assistant-header` / `.quick-actions` / `.chat-input` 一律不写 `border-top/bottom`，靠 padding 留白分层；顶部栏不再有下边框，弹层内操作区也不加分隔线
+- **卡片底色**：仅欢迎页快速问题、底部快捷标签、输入框用 `var(--bg-secondary)`；用户提问框用主题色 `var(--accent-primary)`；AI 回复正文、思考、工具调用、typing 均透明无背景，靠留白分层
+- **顶部栏**：`MainLayout.vue` 的 `.ai-sidebar` 只保留浮层壳与遮罩，不再渲染 header；标题栏由 `ChatAssistant.vue` 的 `.assistant-header` 自管，标题与图标同行。标题优先取 `currentConvTitle`（当前对话标题，超长省略），没有进行中的对话才回退为「AI 投研助手」，字号 15px。图标区：历史对话（对话气泡 + 时钟指针，点击展开 `.history-popover` 列表）、新对话（对话气泡 + 加号）。桌面端不显示关闭按钮，移动端用粗线返回箭头向父组件 `emit('close')`；遮罩点击始终关闭浮层。分享/导出/删除收进历史弹层底部，不占顶部栏
+- **顶部图标绘制**：历史 / 新对话 / 返回三个图标不用 Element Plus 的 `Clock`/`Plus`/`ArrowLeft`（线细、语义弱），改为模板内联 SVG：24×24 viewBox、`stroke="currentColor"`、`stroke-width="2.2"`、`stroke-linecap/linejoin="round"`，统一类名 `.hdr-icon`。图标按钮 36×36、圆角 10px，SVG 20×20，顶部栏内边距 `16px 16px 12px`，图标间距 4px
+- **模型选择**：不再用顶部双 `el-select`，输入框整块改为浅灰卡片，卡片底部并列「模型下拉 + 发送图标」。下拉用 `el-popover`（`popper-class="model-popover"`，`trigger="click"`）+ `el-option-group` 风格的自定义列表，按供应商分组、组内列模型；`model-trigger` 是原生 button 不是 input，无输入焦点，选中后只回显模型名（`currentModelLabel`），供应商名只在分组标题出现。发送按钮改 `circle` 纯图标，停止按钮同形态
+- **欢迎页**：标题 `--accent-primary-text` 22px 700 左对齐，提示 `var(--m-fs-sub)` 灰色；快速问题卡片用原生 `<button class="quick-q-card">`，`display:flex; align-items:center` 让图标与文字严格左对齐——**不要再用 `el-button` + `justify-content: flex-start !important`**，EP 会把 slot 包进 `.el-button__content`，补丁无效
+- **底部快捷功能**：`.quick-actions` 横向可滚动但隐藏滚动条（`scrollbar-width:none` + `-ms-overflow-style:none` + `::-webkit-scrollbar { display:none }`），小屏不出现滚动槽
+- **历史加载骨架**：`switchConversation` 拉取历史消息期间由 `historyLoading` 驱动 `.messages-skeleton`（用户气泡 + 三行文本的形状），替代遮罩转圈；颜色复用 `--el-fill-color` / `--el-fill-color-darker` 与 `el-skeleton-loading` 动画，与 Dashboard 图表骨架完全一致，不用 `v-loading`
+- **浮层移动端约束**：`.ai-sidebar` 必须 `box-sizing: border-box`（640px + 1px 左边框会撑出 1px 横向滚动），关闭态用 `visibility: hidden` + `translateX(100%)`、打开态 `visible` + `translateX(0)`；`MainLayout` 在 `aiSidebarOpen` 为 true 时锁定 `document.body.style.overflow = 'hidden'`，卸载时恢复，避免背景横向滑动让人误以为对话"跑出屏幕"
+- **工具调用展示**：历史与流式消息共用 `.tool-call-block` 单一卡片，内部 `.tool-call-timeline` 用竖轴 + 节点把多次调用串成时间线，每项展示序号、工具名、完成状态与结果；禁止每个调用各起一个 block。卡片**默认折叠**，摘要栏是可点击 button（显示调用次数 + 展开/收起，`CaretRight` 旋转 90° 表示展开），历史按消息索引存在 `expandedToolCalls`，流式用 `streamingToolsExpanded`。数据统一读 `ChatMessage.toolCalls`，后端 `tool_calls` 在 `api/ai.ts` 的 `getConversation` 映射为 camelCase，刷新或切换对话后仍可见
+- **字号令牌回退**：`--m-fs-tiny` 只在 `mobile.scss` 的 ≤480px 媒体查询里定义，桌面端直接用 `var(--m-fs-tiny)` 会失效并回退到浏览器默认字号。助手组件内一律写 `var(--m-fs-tiny, 11px)`，移动端仍取 10px。模型名宽度不写死 px，用 `max-width: calc(100% - 40px)` 随输入区可用空间伸缩，避免长名称被截断
+- **弹层样式**：`.model-popover` / `.history-popover` 挂在 body 下，scoped 样式不生效，必须在 `ChatAssistant.vue` 的非 scoped `<style>` 块里用专属类名定义，沿用 `var(--bg-surface)` 底色 + `var(--border-primary)` 边框 + `var(--shadow-modal)`
+- **表格例外**：AI 回复里的表格是数据对比刚需，保留 1px 边框，不适用「零分割线」
 
 ### 6.7 动效规范（强制）
 
@@ -444,6 +466,8 @@ Get-ChildItem -Recurse -Include *.vue,*.scss | Select-String -Pattern 'transitio
 | 小桌面 | ≤ 1024px | 窄屏笔记本 |
 | 桌面 | > 1024px | 标准显示器 |
 
+**规范归属**：≤768px 的布局与视觉规则**只在 `frontend/src/styles/mobile.scss` 定义**（两级断点：≤768 布局重排、≤480 视觉密度）。`index.scss` 只允许写 ≥769px 的规则（含桌面 S 档控件、≤1024px 平板过渡、1024px 以上桌面），**禁止再写 ≤768px 断点**。这样 `mobile.scss` 物理顺序在后即可自然胜出，无需 `!important` 互压。桌面控件 S 档规则已限定 `@media (min-width: 769px)`，从源头消除对移动端的反压。
+
 ### 7.2 全局响应式工具类
 
 | 类名 | 用途 |
@@ -456,7 +480,7 @@ Get-ChildItem -Recurse -Include *.vue,*.scss | Select-String -Pattern 'transitio
 
 ### 7.3 全局自动响应式行为
 
-以下行为由 `index.scss` 中的媒体查询自动处理，**组件中无需额外编写**：
+以下行为由 `mobile.scss` 中的媒体查询自动处理，**组件中无需额外编写**：
 
 - **`el-form--inline`**：≤768px 换行，≤480px 完全堆叠（纵向排列）
 - **`el-date-editor--daterange`**：≤480px 宽度 100%，内部两个输入各占 40%
@@ -513,14 +537,14 @@ bp.labelCount(dataLength, minLabels)  // 返回总共显示几个标签
 
 | 项目 | 规范 |
 |------|------|
-| 页面左右内边距 | 10px |
-| 页面顶部内边距 | 标题区上 12px；`.page-content` 上 10px（`padding: var(--m-pad) 10px 12px`），保证首张卡片不顶住标题栏下边框 |
+| 页面左右内边距 | ≤768px 统一 16px（`--m-page-pad-x`，`mobile.scss` 定义）；`.page-context` 水平 padding 为 0（嵌在 `.page-content` 内，避免双重缩进） |
+| 页面顶部内边距 | ≤768px 统一：`.page-content` 上 8px（`--m-page-pad-top`）、下 24px（`--m-page-pad-bottom`），`.page-context` 上 0，`.mobile-top-bar` 下 8px 隔开首张卡片；全部由 `mobile.scss` 定义，无 `!important` |
 | 卡片内边距 | 10px（桌面 24px） |
 | 卡片之间间距 | 8px（桌面 24px） |
 | 表单项高度 | ≤ 56px，标签在上、控件全宽 |
 | 触控高度 | 所有可点区域 32px（`--m-tap`，与桌面同档）：按钮、下拉、输入框、周期/分段切换，不再有 30/26/36 多档；控件偏大时整屏没有主次，主次交给字重（主操作 600）与颜色。登录页同样遵守：`Login.vue` 的 form/button 不得写 `size="large"`，按钮不得内联 `height:44px`，否则实测 40/44px 混排 |
 | 触控目标下限 | 24×24（WCAG 2.5.8）：小号 `el-input-number` 默认 25×22，移动层已抬到 32px 高输入框，加减按钮 25×30；`el-checkbox` 视觉方块保持 14px，但 `mobile.scss` 用 `.el-checkbox__input::after` 把命中区扩到 24×24，且 `.el-checkbox` 整行高 32px |
-| 分段选择器高度 | `.el-radio-button__inner` 统一 `--m-seg-h`(32px) 且带 `!important`：`index.scss` 的 `.card-header/.filter-row` 会把 S 档 24px 反压回来，不带 `!important` 时仪表盘/页面权限实测仍是 24px |
+| 分段选择器高度 | `.el-radio-button__inner` 统一 `--m-seg-h`(32px)：`index.scss` 的 S 档 24px 规则已限定 `min-width:769px`，移动端不再被反压，无需 `!important` |
 | 表单项之间间距 | 8-10px |
 | 统计卡片 | 2 列，数值 18px |
 | 一屏信息密度 | 844px 高的屏幕至少可见 6 个表单控件 / 2 个卡片 |
@@ -531,7 +555,7 @@ bp.labelCount(dataLength, minLabels)  // 返回总共显示几个标签
 - 长文本区（复盘说明、统计描述）必须单列展示，禁止"缩略图 + 窄文字列"造成文字竖排
 - **卡片头部（`.card-header`）**：标题左对齐、控件右对齐并保持同一行（`flex-direction: row; flex-wrap: wrap; justify-content: space-between`），放不下才换行；控件按内容宽度（下拉 ≥120px），**禁止拉伸成整行宽按钮/下拉**
 - **行内表单（`.el-form--inline`）**：Element Plus 给的是 `display: block`，只写 `flex-direction: column` 无效，会让表单项收缩成几十像素、下拉选中值看不见；移动层必须 `display: flex !important` 否则整块筛选区失效
-- 标题左边界基准：页面内边距 10px + 卡片内边距 10px ≈ 21px；去壳卡片（`padding: 0`）会让标题比其它页少缩进 11px，视觉上"有的居中有的居左"，不允许再对 `.page-card` 写 `padding: 0`
+- 标题左边界基准：≤768px 页面内边距 16px（`--m-page-pad-x`）+ 卡片内边距（≤480px 10px / 481-768px 16px）；去壳卡片（`padding: 0`）会让标题比其它页少缩进，视觉上"有的居中有的居左"，不允许再对 `.page-card` 写 `padding: 0`
 - **相邻触控目标间距 ≥8px**：底部标签栏为 5 列 grid，必须保留 `column-gap: 8px`，否则相邻 tab 边缘贴合（每列仍为 72px 宽，远高于 44px）
 - **标签页（`el-tabs`）**：条目统一 32px 高（`--m-tap`，EP 默认 top 型 40、border-card 型 32，是同站两档的由来），选择器必须带 `.el-tabs__header`（0,2,0），否则被 EP 后注入的 (0,1,0) 压回；`border-card` 的内容区必须有 `padding: var(--m-pad)`，页面 scoped 写 `padding: 0` 会让第一张卡片顶在标签条下边框、最后一行贴住容器底部（设置页踩过）
 - **点击延迟**：可交互元素（`a`/`button`/`input`/`label`/EP 按钮、下拉、标签页、分页）统一 `touch-action: manipulation`，去掉双击缩放的 300ms 等待；`body` 不加，正文保留双击缩放
@@ -544,6 +568,7 @@ bp.labelCount(dataLength, minLabels)  // 返回总共显示几个标签
 | 多子图总高 | ≤ 420px，每个子图 ≥ 70px |
 | 图例 | 图表顶部横向单行，字号 9px，最多 4 项，超出用滚动或省略 |
 | 坐标轴标签 | 9px，旋转 ≤ 45°，长名称截断到 4-6 字 + `…` |
+| 板块排名柱状图 | `FactorRanking.vue` 专用：板块名**竖排内嵌柱内**（`series.label` 的 `formatter` 按字 `split('').join('\n')`、`position:'inside'`、正立不旋转、白字、行高 10/12px），`xAxis.axisLabel.show:false`，不截断板块名。`label.position:'insideBottom'` + `padding:[0,0,6,0]`：所有柱子共用 y=0 基线，文案末行落在同一水平线，不同字数（2~6 字）不会各自居中造成错落。**不能用 `position:'inside'` + `verticalAlign:'bottom'`**——ECharts 在 `inside` 下忽略 `verticalAlign`，实测文字仍在柱内居中偏上、离底部很远。`grid` 收窄（手机 left32/right10/top10/bottom22、桌面 left48/right20/top28/bottom32）把横向空间让给柱子；手机 `barMaxWidth:26`、桌面 40。左边距过大或轴外旋转标签会挤窄柱子、排名不直观 |
 | 双 Y 轴 | 移动端隐藏轴名称，仅用图例颜色区分左右轴 |
 | 图表容器 | 不得出现嵌套滚动条；`autoresize` 必须开启 |
 | 图表下方留白 | visualMap/图例与 x 轴标签间距 ≥ 30px，禁止重叠 |
@@ -560,6 +585,7 @@ bp.labelCount(dataLength, minLabels)  // 返回总共显示几个标签
   
   对比基准由 `previousRecordedDay()` 取得：**既要按交易日历跳过周末/节假日，也要跳过没有任何信号或状态记录的交易日**。日历中间的空白格表示"未计算/数据缺失"，不是空仓；若把它当前空仓参与流转，会把"有仓 → 清仓"误判成"空 → 空"（清仓日显示"空"），还会让流转链断裂出现连续两个"建"。月初第一天需对比上月最后有记录日，因此 `loadCalendarData()` 并行拉取当月与上月的日历数据，上月数据只参与判定、不参与渲染。日历角标、tooltip、点击详情弹窗必须共用该函数，禁止各自判断导致同一天显示不一致。配色：空=蓝、调=绿（visualMap）、清=橙红、建=紫、稳=青。休市判定走 `api/data.ts` 的 `/api/data/trade-dates?days=400`（`composables/useTradeCalendar.ts` 全局缓存一次）+ 周末兜底；接口只覆盖最近 N 个交易日，范围外不可标休市，避免误判。收益日历（Fund）只显示日号 + 当日收益率并按红涨绿跌着色，不展示这些状态。信号日历把 42 格拆成八个互斥 series（调仓及无信号 / 空 / 清 / 建 / 稳 / 休市 / 非本月，另加底层日历面），收益日历仍为四个互斥系列（有数据 / 交易日无数据 / 休市 / 非本月）；底色、日期数字色、第二行文字色与星期抬头色共用同一套 palette；`visualMap` 只作用于调仓系列，`seriesIndex: 0`、0 点等于 `palette.neutral`，有数据时的强调色按业务区分（信号数量用绿色系，收益率用红涨绿跌，且盈亏日历的红绿直接取 `themeColors.profit/loss`，格子与色阶条同色、不另写硬编码值），空/清/建/稳用独立固定色不参与 visualMap。`label.color` 与 `rich` 按同一层级递减对比，禁止只靠强调色把所有格子染成近似同色
 - 日历里「非本月」日期必须是独立 series（`visualMap.seriesIndex` 默认只作用于 0 号系列），否则被一并染色、与本月无区分；点击事件也要提前 return 忽略非本月
+- **未来交易日置灰不可点**：`calendarOption` 生成格子时把日期 > 今天的交易日从 `filledData` 分离到 `futureDates` 独立 series，用 `calendarCellPalette.outside/outsideDate` 最淡灰、无角标，`visualMap.seriesIndex:0` 不影响它；`handleCalendarClick` 也要 `dateStr > today` 提前 return（桌面 tooltip 显示「未来交易日」），避免点出空信号；休市日同样提前 return（`!isTradeDay(dateStr)`），点「休」格不联动信号卡。信号日历 42 格拆成九个互斥 series（调仓/空/清/建/稳/休市/非本月/未来/底层日历面）
 
 #### 7.5.4 K 线交互（盘感训练 / 数据回放 / 训练复盘）
 
@@ -785,9 +811,11 @@ const { sectors } = await settingsApi.getReplayHeatmap(parseInt(heatmapPeriod.va
 
 ### 8.7 导航与布局
 
-- **桌面端 (>768px)**：默认 200px 带文字侧栏 `.sidebar`，11 项按「工作台 / 策略与交易 / 复盘与分析 / 系统」分组；点击 logo 或折叠按钮收起为 60px 图标轨，图标带 `title`；无独立 header，标题与操作在 `.page-context` 上下文行
+- **桌面端 (>768px)**：默认 200px 带文字侧栏 `.sidebar`，11 项按「工作台 / 策略与交易 / 复盘与分析 / 系统」分组；点击 logo 或折叠按钮收起为 60px 图标轨，图标带 `title`；标题与操作在有底色的 `.page-context` 顶部工具条（详见 6.6）
 - **平板/手机 (≤768px)**：侧栏隐藏，改用 56px 底部标签栏 `.bottom-tabs`（5 个业务域分组）+ 当前标签子导航 + 账号下拉，适配 `safe-area-inset-bottom`；不设「更多」抽屉
 - **AI 面板**：`.ai-sidebar` 桌面 640px 从右滑入 + 遮罩，移动端 100vw 全屏；Esc 关闭，焦点归还触发按钮
+
+**全局圆润图标系统**（2026-12-07）：顶部工具条与移动端底部标签不再用 Element Plus 原生图标（`Moon`/`Bell`/`ChatDotRound`/`DataBoard` 等线宽与视觉重量不一致），统一用 `components/AppIcon.vue` 内联 SVG。**规范**：24×24 viewBox、`stroke="currentColor"`、`stroke-width="1.7"`、`stroke-linecap/linejoin="round"`、单一强调色；图形要饱满有细节（月亮带星点、铃铛带顶针、气泡用实心点省略号），避免过细过简。顶部图标 20px、侧栏折叠 18px、底部标签 22px、用户箭头 14px。顶部图标按钮 34×34、无边框无背景、hover 只改颜色为强调色；底部标签触控目标 ≥44px，选中态只改颜色，不加背景块或投影。图标名通过 `name` prop 联合类型约束，新增图标需同时扩展 `AppIconName` 与组件模板分支。设计依据：Kevin Liu UI Defaults（描边 1.5px / 24px 网格 / 4px 间距栅格 / 8px 圆角）、ManyPixels 2026 图标趋势（圆润几何 + 圆头描边 + 单一强调色）。`BrandMark.vue` 同步改为描边 4/64（约 1.5/24 比例）、圆角 18/64，与全局图标视觉协调。
 
 **图标注册约定**：`allNavItems` 的 `icon` 是图标名字符串，模板用 `<component :is="item.icon" />` 动态渲染，因此**新增菜单项时必须同步在 `main.ts` 的 `icons` 对象中注册同名图标**，否则该菜单项图标渲染为空且不报错。
 
@@ -849,6 +877,8 @@ const { sectors } = await settingsApi.getReplayHeatmap(parseInt(heatmapPeriod.va
 - 首页不放账户型 KPI（总资产/今日盈亏/累计收益率/活跃信号）：这类数据是资金页的职责，且首页 KPI 长期显示 `--` 无决策价值。2026-12-05 已移除 stat-grid 及配套 `fundApi.getAccountSummary()` 请求、`safeNum` 与 stats 赋值。首页只保留决策相关信息：板块资金流向热力图 → 今日策略信号 → 策略信号日历 → AI 分析/风险预警
 - **策略选择器全站唯一**：顶部 `MainLayout` 的全局选择器是唯一「当前策略」入口。Dashboard / Review 原有的卡头 el-select 已移除（仍读全局 `currentStrategy` 拉数据）；信号页的「全部」筛选、因子分析/回放/回测页的业务参数选择器语义不同，保留
 - **日历是首页中心点，点击就地联动、不弹框**：点击某日 → `selectedDate` 驱动「策略信号卡」显示该日信号（标题变为 `YYYY-MM-DD 策略信号`，每条打 `date-tag`，非本日必标日期），同时把 `getAnalysisHistory` 的历史快照通过 `AiAnalysisPanel` 的 `analysesOverride` prop 送给 AI 分析卡展示（不再调用 `analyzeSignal` 实时生成）；「返回今日」清除选中态。空仓/清仓/建仓/调仓/持仓稳定 5 种状态以 el-alert 就地提示。2026-12-05 移除了原 114 行信号详情弹框及其孤儿样式
+- **移动端日历周/月视图**（2026-12-06）：≤768px 默认 `calendarViewMode='week'`，只渲染当前周 7 格（周日为首，cellSize 52px，容器/骨架 120px，隐藏 visualMap）；点向下箭头（`ArrowDown`）展开到 42 格月视图，月视图点向上箭头（`ArrowUp`）收起为周视图。周视图标题后显示 `calendarWeekMonthLabel`（锚点所在月 `YYYY年M月`，跨月周以锚点为准），便于知道当前看的是哪个月；桌面端固定月视图，头部**始终保留 `el-date-picker` 月份选择器**（不能与「今」按钮二选一，否则翻到非当月后选择器消失）。日历格子**去掉悬浮高亮**：所有 series 用 `emphasis: { disabled: true }`，不再调用 `calendarEmphasisItemStyle`（该工具仍供 Fund 收益日历使用）。移动端 `tooltip.show = false`，点格子只就地联动信号卡与 AI 面板、不弹提示框（桌面端仍保留 `triggerOn: 'mousemove|click'` 的 tooltip）。
+- **滑动跟手翻页**：`.calendar-chart-wrap` 绑 `touchstart/touchmove/touchend`，`calendarDragX` 在 touchmove 时实时跟随横向位移（带 ±150px 阻尼，纵向位移更大则让给页面滚动），跟手层 `.calendar-chart-inner` 拖动时 `transition: none`、松手后 `0.25s var(--ease)` 回弹到 0；松手位移 >40px 且大于纵向 1.2 倍才翻页：周视图按 7 天平移 `calendarWeekAnchor`，月视图按 1 个月平移 `calendarMonth`。所有"本月/非本月"判定基于 `calendarRangeInfo`（start/end/days/months）范围判定——周视图跨月周加载涉及的所有月份（`loadCalendarData` 用 `months` 集合并行取数 + 前一月做状态对比），月视图仍只取当月+前月。**回到今天**：信号卡「返回今日」或日历头「今」按钮都调 `goToday()`，清 `selectedDate` 并把周锚点/月份复位到今天；`calendarHasToday` 为 false（视图不含今天）时显示「今」按钮
 - **切换策略骨架屏**：`watch(currentStrategy)` 先 `strategySwitching=true` 并清选中日期，**四个区块全部用真正的骨架屏，禁止用 `v-loading` 遮罩转圈**。
   - **视觉统一**：四区占位色/动画必须同源——信号卡与 AI 面板用 `el-skeleton`；热力图/日历用普通 div，但背景直接引用 EP 底层变量 `var(--el-fill-color)` / `var(--el-fill-color-darker)`，动画用 `@keyframes el-skeleton-loading` 1.4s，与 `el-skeleton` 逐像素一致。注意 `--el-skeleton-color` 只定义在 `.el-skeleton` 类上，普通 div 取不到，必须用底层变量
   - **高度零跳变**：骨架高度必须严格等于真实内容高度。桌面加载后/骨架态实测：热力图 431/431、日历 431/431、信号 431/431、AI 357/357；移动端：热力图 331/331、日历 351/351、信号 114/115、AI 256/259。图表骨架块高度 = `--chart-h-lg`(桌面)/`--chart-h-md`(≤768)/280(日历 ≤480)；信号卡骨架 `min-height` 桌面 320、移动端 58；AI 面板 `.loading-state` min-height 桌面 220、移动 180。`el-skeleton-item` 内部行盒会产生 5~16px 偏差，图表骨架勿用它
@@ -858,13 +888,21 @@ const { sectors } = await settingsApi.getReplayHeatmap(parseInt(heatmapPeriod.va
 - **辅助提示文案**：「已选 YYYY-MM-DD，信号与 AI 分析已联动」「市场可能转弱，详见 AI 分析」等辅助文字桌面 11px、移动 `var(--m-fs-tiny)`；链接/强调色用 `--accent-primary-text`，不得直接用 `--accent-primary`
 - **移动端无信号横向紧凑条**：≤480 时 `.signal-empty` 从「大图标 + 空白」改为 `flex-direction: row` 的单行提示（16px 图标 + 文案 + 市场转弱提示），不再占满整卡
 - 热力图 + 信号列表：`1.4fr 1fr` → ≤1024px 单列
-- 热力图：移动端显示 Top 8 板块（桌面 12）
+- 热力图：移动端显示 Top 8 板块（桌面 12）。**横轴标签分置图表上下两侧，不斜写**：用两个 `xAxis`（同一 `data: displaySectors`、均 `rotate: 0` + `interval: 0`）实现——下方 xAxis 只显示偶数索引（第 1/3/5 列，`formatter` 里 `index % 2 !== 0` 返回空），上方 xAxis（`position: 'top'`）只显示奇数索引（第 2/4/6 列，反过来的过滤）。grid 上下留白收窄（桌面 top 40 / bottom 48，移动 top 26 / bottom 40）。**不是**在同一个底部 axis 上用富文本 padding 做视觉错开
+- **移动端卡片顺序**：日历卡片放在信号卡之前（DOM 顺序：热力图 → 日历 → 信号卡），避免点击日历联动改变信号卡高度时推动日历本身造成页面抖动；桌面端靠 `.dashboard-grid` 显式 `grid-column/grid-row` 保持「热力图+信号并排、日历整行」原视觉，≤1024px 单列时取消定位回归 DOM 顺序
+- 信号日历未来日期：未来休市日照常进 `closedDates` 系列显示「休」角标（仅用休市灰），未来交易日才进 `futureDates` 无角标灰格；两者都不可点，桌面 tooltip 优先判休市再判未来交易日
 - 日历热力图：七天横向月历，高度 320px（桌面）→ 260/280px（平板）→ 280px（手机），格子内两行文字需要比旧周视图更高
 
 ### Strategy (`views/Strategy.vue`)
 
-- 策略卡片 (3× `:span="8"`)：响应式 `:xs="24" :md="12" :lg="8"`
-- 回测表单：inline 表单自动换行
+- 策略卡片：桌面 `grid-template-columns: repeat(3, minmax(0, 1fr))`；≤768px 改横向吸附滑动（`scroll-snap-type: x mandatory`，卡片 `flex: 0 0 calc(100vw - 64px)`）。**默认只显示概要**（图标/名称/风险标签/描述 + 参数行），卡片内不再放 `el-form` 与保存/恢复默认按钮
+- **概要参数一排竖线分隔**：策略卡与交易成本卡共用 `.inline-summary`（flex nowrap + `span + span::before { content: '|' }`），不使用格子卡片背景。策略卡显示「选股/仓位/持有/止损」（保守另加「估值」）共 4-5 项，交易成本卡显示「佣金/印花/滑点」；值用 `--font-mono` 加粗。≤480 缩小字号与分隔间距保证一排放得下
+- **滑动指针内嵌**：`.strategy-dots` 放在 `.strategy-cards-wrap`（`position: relative`）内，≤768px 用 `position: absolute; bottom: 14px; left: 50%` 叠在卡片区域底部，带底色和阴影；卡片 `padding-bottom: 34px` 留出空间，不再独占一行
+- **右上角圆环编辑点**：`.card-edit-dot` 为 22px 空心圆 + 中心 6px 圆点（≤480 缩到 18px），策略卡点击 `openEditor(strategy)`、交易成本卡点击 `openCostEditor()` 打开同一个底部弹框；hover/focus 时圆环与圆点变 `--accent-primary`，保留 2px focus 环
+- **交易成本拆为通用设置**：佣金/印花税/滑点从 `StrategyState.params` 移除，前端只维护一份 `tradeCost`（单位 ‰），`.trade-cost-card` 默认概要展示，点击圆环点进弹框编辑（`.trade-cost-form` 单列排版，标签固定 72px、单位 `white-space: nowrap`，避免三列横排时输入框把 `‰ (千分之)` 挤没）。后端 `PUT /configs/{id}` 是合并式更新（`exclude_unset`），`saveTradeCost()` 只提交三个 `*_rate` 字段并写三档策略保持口径一致；`applyBackendParams()` 读任一档成本回显到 `tradeCost`；回测 `strategyParams` 不再提交成本，复用策略配置里已保存的值。无需改后端公共接口
+- **编辑底部弹框**（`Teleport to body`）：策略与交易成本共用一套，`sheetMode` 区分内容。`.sheet-overlay` 固定铺满，桌面 `align-items: center` + 四周圆角居中显示；≤768px 覆盖为 `align-items: flex-end` + 顶部 18px 圆角（保留跟手下拉）。`.sheet-panel` 宽 `min(560px,100%)`、最高 86vh。打开时先无动画放到面板高度，下一帧用 `cubic-bezier(0.34,1.42,0.64,1)` 弹到 0（overshoot 回弹）；关闭用 `0.28s` 快出曲线。顶部 `.sheet-drag-zone` 有 40×4px 横条 + 标题，`touch-action: none`；`touchstart` 禁用过渡并记录起点，`touchmove` 向下完全跟手、向上只给 0.12 阻尼（最多 28px），`touchend` 保留最后一次 touchmove 采到的甩动速度（手指在 touchend 时通常已停住，直接用 `changedTouches` 重算会把快滑速度抹成 0；仅停住超过 80ms 才清零）：向下 >0.45px/ms 或跟手拉过面板高度 32% 则退出，否则用带回弹曲线复位到 0。打开时锁 `body.overflow`，关闭/卸载时恢复
+- **回测卡片头部一行、无分割线**：`.backtest-card .card-header` 在 ≤480px 不换行，「策略回测」+ 数据范围 tag + 采集按钮同占一行；tag 内 `.bt-range-desktop` / `.bt-range-mobile` 切换完整文案与短日期（`YY-MM-DD ~ YY-MM-DD`），完整范围放 `title`；数据范围 tag 与采集按钮统一 22px 高，低频操作用小按钮。标签外层 `.bt-tag-slot` 固定宽度（桌面 216px、≤768px 128px）且 tag 占满插槽，避免刷新时「无历史数据」→「数据范围」内容变化推动后面按钮产生抖动；不要依赖 el-tag 自身的 `min-width`（组件库样式会把它压回 0）。数据范围还会缓存到 `localStorage['strategy.dataAvailability']`，组件初始化时先读缓存渲染、`checkDataAvailability()` 成功后再写回，使刷新首帧即为最终内容，消除文字/颜色突变。同时覆盖全局 `.page-card .card-header` 的 `border-bottom`，仅回测表单区域无分割线；回测历史 `.m-bt-row`、调仓明细 `.m-pf-row` 属于列表表格，保留条目横线
+- 回测表单：桌面 inline 自动换行；≤768px 用独立 `.m-backtest-form`，标题与控件同一行（label 固定 80px），起止时间合并为「起止时间 [开始] 至 [结束]」。下方快捷范围按钮「一个月/3个月/半年/1年/2年」：点按以结束日期为终点往前推，`setBacktestRange()` 把两端 clamp 到可用数据范围；`activeQuickRange` 计算当前起止是否恰好等于某档范围，命中时 primary 实心高亮。初始资金、开始回测按钮各占一行
 - 回测图表：高度 350px → 280px (平板) → 220px (手机)
 - 回测曲线纵轴：金额简写 `axisMoney()`（≥1 万 `w`、≥1 千 `k`，2 位小数去尾 0；百万级只占 5-6 字符），配合 `grid.containLabel: true` 才不会被卡片左边裁掉；`grid.right` 取 34（≈ 半个 `2025-12-19` 标签宽），否则末位日期被右边缘裁掉
 - 指标卡片 (4× `:span="6"`)：响应式 `:xs="12" :sm="6"`；≤480 全局把 `.el-col` padding 归零后这 4 张卡会横向贴死，需用 `.backtest-result :deep(.el-col) { padding: 0 4px !important }`（配 `-4px` 负 margin）单独补回 8px 缝
