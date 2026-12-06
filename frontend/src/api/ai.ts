@@ -46,12 +46,20 @@ export interface DailyReviewReport {
   tokens_used: number
 }
 
+export interface ToolCall {
+  name: string
+  arguments?: any
+  result?: string
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   model: string
   tokens_used: number
   timestamp: string
+  thinking?: string
+  toolCalls?: ToolCall[]
 }
 
 export interface ModelInfo {
@@ -98,7 +106,8 @@ export const aiApi = {
   getAnalysisHistory(strategyType: string, startDate: string, endDate: string): Promise<{ history: any[]; count: number }> {
     return request.get('/ai/analysis-history', {
       params: { strategy_type: strategyType, start_date: startDate, end_date: endDate },
-    }, { headers: { 'X-Silent': '1' } })
+      headers: { 'X-Silent': '1' },
+    })
   },
 
   getConfig(): Promise<AiConfig> {
@@ -165,7 +174,13 @@ export const aiApi = {
   },
 
   getConversation(convId: string): Promise<Conversation> {
-    return request.get(`/ai/conversations/${convId}`)
+    return request.get(`/ai/conversations/${convId}`).then((conv: any) => ({
+      ...conv,
+      messages: (conv.messages || []).map((m: any) => ({
+        ...m,
+        toolCalls: m.tool_calls || [],
+      })),
+    }))
   },
 
   deleteConversation(convId: string): Promise<void> {

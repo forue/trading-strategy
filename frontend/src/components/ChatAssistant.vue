@@ -1,69 +1,109 @@
 <template>
   <div class="chat-assistant">
-    <!-- 顶部工具栏 -->
-    <div class="chat-toolbar">
-      <el-button :icon="Plus" size="small" @click="newConversation" :disabled="sending">新对话</el-button>
-      <el-select v-model="currentConvId" size="small" style="flex: 1" placeholder="选择对话" @change="switchConversation" :disabled="sending">
-        <el-option v-for="c in conversations" :key="c.id" :label="c.title" :value="c.id">
-          <span>{{ c.title }}</span>
-          <span style="float: right; color: var(--text-tertiary); font-size: 11px">{{ c.message_count }}条</span>
-        </el-option>
-      </el-select>
-      <el-dropdown @command="handleConvAction" trigger="click">
-        <el-button :icon="MoreFilled" size="small" circle />
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="share"><el-icon><Share /></el-icon> 分享图片</el-dropdown-item>
-            <el-dropdown-item command="export_md"><el-icon><Document /></el-icon> 导出 Markdown</el-dropdown-item>
-            <el-dropdown-item command="delete" divided><el-icon><Delete /></el-icon> 删除对话</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
+    <!-- 顶部栏：标题 + 历史 / 新对话图标，移动端用返回箭头 -->
+    <div class="assistant-header">
+      <div class="header-title">
+        <button v-if="isMobile" class="header-icon back-icon" aria-label="返回" @click="emit('close')">
+          <svg class="hdr-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m12 19-7-7 7-7" />
+            <path d="M19 12H5" />
+          </svg>
+        </button>
+        <span class="header-title-text">{{ currentConvTitle }}</span>
+      </div>
+      <div class="header-actions">
+        <el-popover
+          v-model:visible="historyPopoverVisible"
+          placement="bottom-end"
+          :width="280"
+          trigger="click"
+          popper-class="history-popover"
+        >
+          <template #reference>
+            <button class="header-icon" title="历史对话" aria-label="历史对话">
+              <svg class="hdr-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+                <path d="M12 8v4l2.5 1.5" />
+              </svg>
+            </button>
+          </template>
+          <div class="history-list">
+            <div class="history-title">历史对话</div>
+            <div v-if="!conversations.length" class="history-empty">暂无历史对话</div>
+            <button
+              v-for="c in conversations"
+              :key="c.id"
+              class="history-item"
+              :class="{ active: c.id === currentConvId }"
+              @click="onPickConversation(c.id)"
+            >
+              <span class="history-item-title">{{ c.title }}</span>
+              <span class="history-item-count">{{ c.message_count }}条</span>
+            </button>
+            <div v-if="conversations.length" class="history-footer">
+              <button :disabled="!currentConvId" @click="onConvActionFromHistory('share')">分享图片</button>
+              <button :disabled="!currentConvId" @click="onConvActionFromHistory('export_md')">导出 MD</button>
+              <button :disabled="!currentConvId" @click="onConvActionFromHistory('delete')">删除</button>
+            </div>
+          </div>
+        </el-popover>
+        <button class="header-icon" title="新对话" aria-label="新对话" @click="newConversation">
+          <svg class="hdr-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+            <path d="M12 8v6M9 11h6" />
+          </svg>
+        </button>
+      </div>
     </div>
 
-    <!-- 模型选择 -->
-    <div class="model-bar">
-      <el-select v-model="chatProvider" size="small" style="width: 110px" @change="onProviderChange" :disabled="sending">
-        <el-option v-for="p in availableProviders" :key="p.id" :label="p.name" :value="p.id" />
-      </el-select>
-      <el-select v-model="chatModel" size="small" style="flex: 1" filterable allow-create @change="saveModelPref" :disabled="sending">
-        <el-option v-for="m in currentModels" :key="m.value" :label="m.label" :value="m.value">
-          <span>{{ m.label }}</span>
-          <span v-if="m.desc" style="float: right; color: var(--text-tertiary); font-size: 11px">{{ m.desc }}</span>
-        </el-option>
-      </el-select>
+    <!-- 历史加载骨架：与图表骨架同色系，不用遮罩转圈 -->
+    <div v-if="historyLoading" class="chat-messages messages-skeleton">
+      <div class="skeleton-row user"><div class="skeleton-bubble"></div></div>
+      <div class="skeleton-row assistant">
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line short"></div>
+      </div>
+      <div class="skeleton-row user"><div class="skeleton-bubble short"></div></div>
     </div>
-
     <!-- 消息列表 -->
-    <div class="chat-messages" ref="messagesRef">
+    <div v-show="!historyLoading" class="chat-messages" ref="messagesRef">
       <div v-if="currentMessages.length === 0" class="welcome">
         <div class="welcome-icon"><BrandMark :size="48" /></div>
         <div class="welcome-text">AI 投研助手</div>
         <div class="welcome-hint">分析板块 · 解读信号 · 风险预警</div>
         <div class="quick-questions">
-          <el-button v-for="q in quickQuestions" :key="q.text" size="small" @click="handleQuickQuestion(q)" :disabled="sending">
-            {{ q.text }}
-          </el-button>
+          <button v-for="q in quickQuestions" :key="q.text" class="quick-q-card" @click="handleQuickQuestion(q)" :disabled="sending">
+            <span class="quick-q-icon">{{ q.icon }}</span>
+            <span class="quick-q-text">{{ q.text }}</span>
+          </button>
         </div>
       </div>
 
       <div v-for="(msg, idx) in currentMessages" :key="idx" class="message" :class="msg.role">
-        <div class="avatar">
-          <el-icon v-if="msg.role === 'user'"><User /></el-icon>
-          <span v-else>🤖</span>
-        </div>
         <div class="content" :class="msg.role">
           <div v-if="msg.role === 'user'" class="text user-text">{{ msg.content }}</div>
           <template v-else>
-            <!-- 工具调用记录 -->
+            <!-- 工具调用记录：同一对话框内用时间线串联 -->
             <div v-if="msg.toolCalls && msg.toolCalls.length" class="tool-call-block">
-              <div v-for="(tc, idx) in msg.toolCalls" :key="'htc-'+idx" class="tool-call-item">
-                <div class="tool-call-header">
-                  <span>🔧</span>
-                  <span>调用工具: {{ tc.name }}</span>
-                </div>
-                <div v-if="tc.result" class="tool-call-result">
-                  <pre>{{ formatToolResult(tc.result) }}</pre>
+              <button class="tool-call-summary" @click="toggleToolCalls(idx)">
+                <el-icon class="tool-fold-icon" :class="{ expanded: expandedToolCalls.has(idx) }"><CaretRight /></el-icon>
+                <span>工具调用 · {{ msg.toolCalls.length }} 次</span>
+                <span class="tool-fold-hint">{{ expandedToolCalls.has(idx) ? '收起' : '展开' }}</span>
+              </button>
+              <div v-if="expandedToolCalls.has(idx)" class="tool-call-timeline">
+                <div v-for="(tc, idx) in msg.toolCalls" :key="'htc-'+idx" class="tool-call-step">
+                  <span class="timeline-dot"></span>
+                  <div class="tool-call-body">
+                    <div class="tool-call-header">
+                      <span class="tool-seq">{{ idx + 1 }}</span>
+                      <span class="tool-name">{{ tc.name }}</span>
+                      <span class="tool-status">{{ tc.result ? '完成' : '进行中' }}</span>
+                    </div>
+                    <div v-if="tc.result" class="tool-call-result">
+                      <pre>{{ formatToolResult(tc.result) }}</pre>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -87,18 +127,30 @@
 
       <!-- 流式输出 -->
       <div v-if="streamingActive" class="message assistant">
-        <div class="avatar">🤖</div>
         <div class="content">
-          <!-- 工具调用状态 -->
-          <div v-for="(tc, idx) in streamingToolCalls" :key="'tc-'+idx" class="tool-call-block">
-            <div class="tool-call-header">
-              <span class="tool-spinner">🔧</span>
-              <span>调用工具: {{ tc.name }}</span>
+          <!-- 工具调用状态：与历史消息共用同一时间线形态 -->
+          <div v-if="streamingToolCalls.length" class="tool-call-block">
+            <button class="tool-call-summary" @click="streamingToolsExpanded = !streamingToolsExpanded">
+              <el-icon class="tool-fold-icon" :class="{ expanded: streamingToolsExpanded }"><CaretRight /></el-icon>
+              <span>工具调用 · {{ streamingToolCalls.length }} 次</span>
+              <span class="tool-fold-hint">{{ streamingToolsExpanded ? '收起' : '展开' }}</span>
+            </button>
+            <div v-if="streamingToolsExpanded" class="tool-call-timeline">
+              <div v-for="(tc, idx) in streamingToolCalls" :key="'tc-'+idx" class="tool-call-step">
+                <span class="timeline-dot"></span>
+                <div class="tool-call-body">
+                  <div class="tool-call-header">
+                    <span class="tool-seq">{{ idx + 1 }}</span>
+                    <span class="tool-name">{{ tc.name }}</span>
+                    <span class="tool-status" :class="{ pending: !tc.result }">{{ tc.result ? '完成' : '进行中' }}</span>
+                  </div>
+                  <div v-if="tc.result" class="tool-call-result">
+                    <pre>{{ formatToolResult(tc.result) }}</pre>
+                  </div>
+                  <div v-else class="tool-call-loading">获取数据中...</div>
+                </div>
+              </div>
             </div>
-            <div v-if="tc.result" class="tool-call-result">
-              <pre>{{ formatToolResult(tc.result) }}</pre>
-            </div>
-            <div v-else class="tool-call-loading">获取数据中...</div>
           </div>
 
           <!-- Thinking -->
@@ -128,7 +180,7 @@
       </el-tag>
     </div>
 
-    <!-- 输入框 -->
+    <!-- 输入框：底部并列模型下拉与发送图标 -->
     <div class="chat-input">
       <el-input
         v-model="inputText"
@@ -139,12 +191,38 @@
         @keydown="handleKeydown"
       />
       <div class="input-actions">
-        <el-button v-if="sending" type="danger" :icon="VideoPause" @click="abortRequest" size="small">
-          停止
-        </el-button>
-        <el-button v-else class="send-btn" :icon="Promotion" type="primary" @click="handleSend" :disabled="!inputText.trim()">
-          发送
-        </el-button>
+        <el-popover
+          placement="top-start"
+          :width="260"
+          trigger="click"
+          popper-class="model-popover"
+          :disabled="sending"
+        >
+          <template #reference>
+            <button class="model-trigger" :disabled="sending" title="切换模型">
+              <span class="model-trigger-name">{{ currentModelLabel }}</span>
+              <el-icon><ArrowDown /></el-icon>
+            </button>
+          </template>
+          <div class="model-groups">
+            <div v-for="p in availableProviders" :key="p.id" class="model-group">
+              <div class="model-group-title">{{ p.name }}</div>
+              <button
+                v-for="m in p.models"
+                :key="m.value"
+                class="model-option"
+                :class="{ active: p.id === chatProvider && m.value === chatModel }"
+                @click="onModelPick(p.id, m.value)"
+              >
+                <span class="model-option-label">{{ m.label }}</span>
+                <span v-if="m.desc" class="model-option-desc">{{ m.desc }}</span>
+              </button>
+            </div>
+            <div v-if="!availableProviders.length" class="model-empty">暂无可用模型</div>
+          </div>
+        </el-popover>
+        <el-button v-if="sending" class="send-btn stop-btn" :icon="VideoPause" circle title="停止生成" @click="abortRequest" />
+        <el-button v-else class="send-btn" :icon="Promotion" type="primary" circle title="发送" :disabled="!inputText.trim()" @click="handleSend" />
       </div>
     </div>
   </div>
@@ -152,17 +230,19 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, nextTick, reactive, watch } from 'vue'
-import { Plus, MoreFilled, Delete, Document, Share, User, Promotion, CaretRight, VideoPause } from '@element-plus/icons-vue'
+import { ArrowDown, Promotion, CaretRight, VideoPause } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import MarkdownIt from 'markdown-it'
 import { aiApi } from '@/api/ai'
 import { useAiStore, AI_CHAT_STATE_KEY } from '@/stores/ai'
 import { useBreakpoint } from '@/composables/useBreakpoint'
-import type { Conversation, ChatMessage, ProviderConfig } from '@/api/ai'
+import type { Conversation, ChatMessage, ProviderConfig, ToolCall } from '@/api/ai'
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 const aiStore = useAiStore()
-const bp = useBreakpoint()
+const { isMobile } = useBreakpoint()
+const emit = defineEmits<{ close: [] }>()
+const historyPopoverVisible = ref(false)
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
@@ -196,9 +276,14 @@ const quickActions: QuickAction[] = [
 const availableProviders = computed(() => aiStore.providers)
 const conversations = ref<Conversation[]>([])
 const currentConvId = ref('')
+// 顶栏优先显示当前对话标题，新对话尚未落库时回退为固定文案
+const currentConvTitle = computed(() =>
+  conversations.value.find(c => c.id === currentConvId.value)?.title || 'AI 投研助手'
+)
 const currentMessages = ref<ChatMessage[]>([])
 const inputText = ref('')
 const sending = ref(false)
+const historyLoading = ref(false)
 const messagesRef = ref<HTMLElement>()
 
 // 从 store 恢复，或默认选第一个可用提供商
@@ -231,7 +316,7 @@ function initProviderModel() {
 const streamingActive = ref(false)
 const streamingContent = ref('')
 const streamingThinking = ref('')
-const streamingToolCalls = ref<{name: string; arguments: any; result?: string}[]>([])
+const streamingToolCalls = ref<ToolCall[]>([])
 
 // 请求中断控制器
 let abortController: AbortController | null = null
@@ -239,9 +324,22 @@ let abortController: AbortController | null = null
 // Thinking 展开状态
 const expandedThinking = reactive(new Set<number>())
 
-const currentModels = computed(() => {
-  const p = availableProviders.value.find(p => p.id === chatProvider.value)
-  return p?.models || []
+// 工具调用展开状态（默认折叠，按消息索引）
+const expandedToolCalls = reactive(new Set<number>())
+const streamingToolsExpanded = ref(false)
+
+function toggleToolCalls(idx: number) {
+  if (expandedToolCalls.has(idx)) expandedToolCalls.delete(idx)
+  else expandedToolCalls.add(idx)
+}
+
+// 下拉只回显模型名，供应商信息仅在分组弹层里展示
+const currentModelLabel = computed(() => {
+  for (const p of availableProviders.value) {
+    const m = p.models.find(m => m.value === chatModel.value)
+    if (m) return m.label
+  }
+  return chatModel.value || '选择模型'
 })
 
 // 监听提供商和模型变化，自动保存
@@ -289,15 +387,20 @@ onMounted(async () => {
   await scrollToBottom()
 })
 
-function onProviderChange(providerId: string) {
-  const p = availableProviders.value.find(p => p.id === providerId)
-  if (p && p.models.length > 0) {
-    chatModel.value = p.models[0].value
-  }
+function onModelPick(providerId: string, model: string) {
+  chatProvider.value = providerId
+  chatModel.value = model
+  aiStore.setProvider(providerId, model)
 }
 
-function saveModelPref() {
-  // watch 已处理
+function onPickConversation(convId: string) {
+  historyPopoverVisible.value = false
+  switchConversation(convId)
+}
+
+function onConvActionFromHistory(command: string) {
+  historyPopoverVisible.value = false
+  handleConvAction(command)
 }
 
 async function loadConversations() {
@@ -314,6 +417,7 @@ async function loadConversations() {
 async function switchConversation(convId: string) {
   if (!convId || sending.value) return
   currentConvId.value = convId
+  historyLoading.value = true
   try {
     const conv = await aiApi.getConversation(convId)
     currentMessages.value = conv.messages || []
@@ -325,6 +429,8 @@ async function switchConversation(convId: string) {
     currentMessages.value = []
     currentConvId.value = ''
     sessionStorage.removeItem(STATE_KEY)
+  } finally {
+    historyLoading.value = false
   }
 }
 
@@ -335,7 +441,8 @@ function newConversation() {
   sessionStorage.removeItem(STATE_KEY)
 }
 
-function handleKeydown(e: KeyboardEvent) {
+function handleKeydown(e: Event | KeyboardEvent) {
+  if (!(e instanceof KeyboardEvent)) return
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     handleSend()
@@ -614,7 +721,7 @@ async function shareAsImage() {
 
     // 4) 截取；移动端降低 scale 以免超出 canvas 面积上限
     const canvas = await html2canvas(el, {
-      scale: bp.isMobile ? 1.5 : 2,
+      scale: isMobile.value ? 1.5 : 2,
       useCORS: true,
       backgroundColor: bgColor,
     })
@@ -622,7 +729,7 @@ async function shareAsImage() {
     if (!blob) throw new Error('浏览器未能生成图片')
 
     // 5) 移动端直接下载：剪贴板 API 在 HTTP/移动浏览器不可用，且异步后已丢失用户手势
-    if (!bp.isMobile && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+    if (!isMobile.value && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
       try {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         ElMessage.success('已复制到剪贴板')
@@ -688,56 +795,111 @@ async function scrollToBottom() {
 
 <style lang="scss" scoped>
 .chat-assistant {
-  display: flex; flex-direction: column; height: 100%; background: var(--bg-primary);
+  /* 白底容器，消息正文无背景；用户提问用主题色气泡，其余靠留白分层 */
+  display: flex; flex-direction: column; height: 100%; background: var(--bg-surface);
 
-  .chat-toolbar {
-    display: flex; align-items: center; gap: 6px;
-    padding: 8px 12px; border-bottom: 1px solid var(--border-secondary); background: var(--bg-tertiary);
+  /* 顶部栏：标题与图标同行，去掉分割线靠留白分层 */
+  .assistant-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 16px 12px;
+    flex-shrink: 0;
+
+    .header-title {
+      display: flex; align-items: center; gap: 6px;
+      flex: 1; min-width: 0;
+      font-size: 15px; font-weight: 600; color: var(--text-primary);
+      .header-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    }
+    .header-actions { display: flex; align-items: center; gap: 4px; }
+    .header-icon {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 36px; height: 36px; padding: 0;
+      border: none; border-radius: 10px;
+      background: transparent; color: var(--text-secondary);
+      cursor: pointer;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+      .hdr-icon { display: block; width: 20px; height: 20px; }
+      &:hover { background: var(--bg-secondary); color: var(--accent-primary-text); }
+      &:disabled { opacity: .5; cursor: not-allowed; }
+    }
+    .back-icon { margin-right: 2px; }
   }
 
-  .model-bar {
-    display: flex; gap: 6px; padding: 6px 12px;
-    border-bottom: 1px solid var(--border-secondary);
+  /* 历史加载骨架：复用 EP 底层骨架变量，避免普通 div 取不到 .el-skeleton 上的颜色 */
+  .messages-skeleton {
+    flex: 1; overflow: hidden; padding: 16px;
+    display: flex; flex-direction: column; gap: 16px;
+    .skeleton-row { display: flex; flex-direction: column; gap: 8px; }
+    .skeleton-bubble, .skeleton-line {
+      border-radius: 6px;
+      background: linear-gradient(
+        90deg,
+        var(--el-fill-color) 25%,
+        var(--el-fill-color-darker) 37%,
+        var(--el-fill-color) 63%
+      );
+      background-size: 400% 100%;
+      animation: el-skeleton-loading 1.4s ease infinite;
+    }
+    .skeleton-bubble { width: 42%; height: 40px; border-radius: 14px; }
+    .skeleton-line { width: 100%; height: 14px; }
+    .skeleton-line.short { width: 62%; }
+    .skeleton-bubble.short { width: 28%; }
   }
 
   .chat-messages {
     flex: 1; overflow-y: auto; padding: 16px;
 
+    /* 雪球风格欢迎页：大标题 + 灰色提示 + 浅灰圆角问题卡片（无边框） */
     .welcome {
-      text-align: center; padding: 30px 16px;
-      .welcome-icon { display: flex; justify-content: center; margin-bottom: 10px; }
-      .welcome-text { font-size: 18px; font-weight: 600; margin-bottom: 6px; }
-      .welcome-hint { font-size: 13px; color: var(--text-tertiary); margin-bottom: 16px; }
-      .quick-questions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+      text-align: left; padding: 24px 4px;
+      .welcome-icon { display: none; }
+      .welcome-text {
+        font-size: 22px; font-weight: 700; color: var(--accent-primary-text);
+        margin-bottom: 6px;
+      }
+      .welcome-hint {
+        font-size: var(--m-fs-sub); color: var(--text-tertiary);
+        margin-bottom: 18px; line-height: 1.5;
+      }
+      .quick-questions {
+        display: flex; flex-direction: column; gap: 10px;
+        .quick-q-card {
+          display: flex; align-items: center; width: 100%;
+          min-height: 44px; padding: 12px 14px;
+          text-align: left; white-space: normal; line-height: 1.5;
+          background: var(--bg-secondary);
+          border: none; border-radius: 12px;
+          color: var(--text-primary);
+          font-size: var(--m-fs-body);
+          font-family: inherit;
+          cursor: pointer;
+          .quick-q-icon { flex-shrink: 0; margin-right: 10px; }
+          .quick-q-text { flex: 1; text-align: left; }
+          &:hover { background: var(--accent-primary-light); color: var(--accent-primary-text); }
+          &:disabled { opacity: .6; cursor: not-allowed; }
+        }
+      }
     }
 
     .message {
-      display: flex; gap: 10px; margin-bottom: 16px;
-      /* AI 头像放回复内容上方，不再占据左侧固定列，回复区可占满宽度 */
-      &.assistant {
-        flex-direction: column; align-items: stretch; gap: 6px;
-        .avatar { width: 24px; height: 24px; font-size: 12px; }
-        .content { width: 100%; max-width: 100%; align-items: stretch; }
-      }
-      &.user {
-        flex-direction: row-reverse;
-        .avatar { background: var(--accent-primary); color: var(--text-inverse); }
-        .content { align-items: flex-end; }
-      }
-      .avatar {
-        flex-shrink: 0; width: 32px; height: 32px; border-radius: 50%;
-        background: var(--bg-tertiary); display: flex; align-items: center; justify-content: center; font-size: 14px;
-      }
+      display: flex; margin-bottom: 16px;
+      &.assistant { width: 100%; }
+      &.user { justify-content: flex-end; }
       .content {
         display: flex; flex-direction: column; min-width: 0;
-        &.user { max-width: 80%; }
+        &.user { max-width: 80%; align-items: flex-end; }
+        &.assistant { width: 100%; max-width: 100%; align-items: stretch; gap: 6px; }
         .user-text {
-          padding: 10px 14px; background: var(--accent-primary-light); border-radius: 12px 12px 2px 12px;
+          padding: 11px 15px;
+          background: var(--accent-primary); color: var(--text-inverse);
+          border-radius: 16px 16px 4px 16px;
           font-size: 14px; line-height: 1.6; white-space: pre-wrap;
         }
         .md-body {
-          padding: 12px 16px; background: var(--bg-tertiary); border-radius: 12px 12px 12px 2px;
+          padding: 0; background: transparent;
           font-size: 14px; line-height: 1.7; word-break: break-word; max-width: 100%;
+          color: var(--text-primary);
           :deep(p) { margin: 0 0 8px 0; &:last-child { margin-bottom: 0; } }
           :deep(h1), :deep(h2), :deep(h3) { margin: 12px 0 6px 0; font-weight: 600; }
           :deep(code) { background: var(--bg-elevated); padding: 1px 4px; border-radius: 3px; font-size: 13px; }
@@ -762,44 +924,84 @@ async function scrollToBottom() {
     }
 
     .thinking-block {
-      margin-bottom: 8px; border: 1px solid var(--border-secondary); border-radius: 8px; overflow: hidden;
+      margin-bottom: 8px; border-radius: 10px; overflow: hidden;
+      background: transparent;
       .thinking-header {
         display: flex; align-items: center; gap: 6px;
-        padding: 6px 12px; background: var(--bg-tertiary); cursor: pointer;
+        padding: 8px 0; cursor: pointer;
         font-size: 12px; color: var(--text-tertiary);
-        &:hover { background: var(--border-primary); }
+        &:hover { color: var(--text-secondary); }
       }
       .thinking-content {
-        padding: 10px 12px; font-size: 12px; color: var(--text-secondary);
+        padding: 8px 0 10px; font-size: 12px; color: var(--text-secondary);
         line-height: 1.6; white-space: pre-wrap; max-height: 200px; overflow-y: auto;
-        background: var(--bg-secondary);
       }
-      &.expanded .thinking-header { background: var(--border-primary); }
+      &.expanded .thinking-header { color: var(--text-secondary); }
     }
 
     .tool-call-block {
-      margin-bottom: 8px; border: 1px solid var(--accent-primary-light); border-radius: 8px; overflow: hidden;
-      .tool-call-header {
+      margin-bottom: 8px; padding: 10px 0;
+      border-radius: 10px; background: transparent;
+
+      .tool-call-summary {
         display: flex; align-items: center; gap: 6px;
-        padding: 6px 12px; background: var(--accent-primary-light); font-size: 12px; color: var(--accent-primary);
+        width: 100%; padding: 0;
+        border: none; background: transparent;
+        font-size: var(--m-fs-tiny, 11px); font-weight: 600; font-family: inherit;
+        color: var(--text-tertiary); cursor: pointer;
+        .tool-fold-icon {
+          transition: transform var(--dur-fast) var(--ease);
+          &.expanded { transform: rotate(90deg); }
+        }
+        .tool-fold-hint { margin-left: auto; font-weight: 400; }
+      }
+      .tool-call-timeline {
+        margin-top: 8px;
+        position: relative; padding-left: 16px;
+        &::before {
+          content: ''; position: absolute; left: 3px; top: 8px; bottom: 8px;
+          width: 1px; background: var(--border-primary);
+        }
+      }
+      .tool-call-step {
+        position: relative; padding-bottom: 10px;
+        &:last-child { padding-bottom: 0; }
+        .timeline-dot {
+          position: absolute; left: -16px; top: 9px;
+          width: 7px; height: 7px; border-radius: 50%;
+          background: var(--accent-primary);
+          box-shadow: 0 0 0 2px var(--bg-surface);
+        }
+      }
+      .tool-call-header {
+        display: flex; align-items: center; gap: 8px;
+        font-size: 12px; color: var(--text-secondary);
+        .tool-seq {
+          flex-shrink: 0; min-width: 16px; height: 16px;
+          display: inline-flex; align-items: center; justify-content: center;
+          border-radius: 50%; background: var(--accent-primary-light);
+          color: var(--accent-primary-text); font-size: 10px;
+        }
+        .tool-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .tool-status {
+          flex-shrink: 0; font-size: 11px; color: var(--text-tertiary);
+          &.pending { color: var(--accent-primary-text); }
+        }
       }
       .tool-call-loading {
-        padding: 8px 12px; font-size: 12px; color: var(--text-tertiary); font-style: italic;
+        padding: 6px 0 2px; font-size: 12px; color: var(--text-tertiary); font-style: italic;
       }
       .tool-call-result {
-        padding: 8px 12px; background: var(--bg-tertiary);
-        pre { margin: 0; font-size: 11px; color: var(--text-secondary); white-space: pre-wrap; word-break: break-all; max-height: 150px; overflow-y: auto; }
+        padding: 6px 0 0;
+        pre { margin: 0; font-size: 11px; color: var(--text-tertiary); white-space: pre-wrap; word-break: break-all; max-height: 150px; overflow-y: auto; }
       }
     }
 
     .thinking-spinner { animation: spin 1s linear infinite; }
     @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
-    .tool-spinner { animation: pulse 1.5s ease-in-out infinite; }
-    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-
     .typing {
-      display: flex; gap: 4px; padding: 12px 16px; background: var(--bg-tertiary); border-radius: 12px;
+      display: flex; gap: 4px; padding: 12px 0; background: transparent; border-radius: 14px;
       span { width: 6px; height: 6px; background: var(--text-tertiary); border-radius: 50%; animation: typing 1.4s infinite;
         &:nth-child(2) { animation-delay: 0.2s; }
         &:nth-child(3) { animation-delay: 0.4s; }
@@ -808,30 +1010,60 @@ async function scrollToBottom() {
   }
 
   .quick-actions {
-    display: flex; gap: 6px; padding: 8px 12px;
-    border-top: 1px solid var(--border-secondary); overflow-x: auto;
+    display: flex; gap: 8px; padding: 6px 12px 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    &::-webkit-scrollbar { display: none; }
     .action-tag {
       cursor: pointer; white-space: nowrap;
-      height: auto; padding: 5px 10px;
+      height: auto; padding: 7px 12px;
       color: var(--text-secondary);
-      background: var(--bg-surface);
-      border: 1px solid var(--border-primary);
-      border-radius: var(--radius-sm);
-      &:hover { background: var(--accent-primary-light); border-color: var(--accent-primary); color: var(--accent-primary); }
+      background: var(--bg-secondary);
+      border: none;
+      border-radius: 10px;
+      &:hover { background: var(--accent-primary-light); color: var(--accent-primary-text); }
       &.disabled { opacity: 0.5; pointer-events: none; }
     }
   }
 
+  /* 输入框整块作为浅灰卡片，模型下拉与发送图标并列在卡片底部 */
   .chat-input {
-    padding: 10px 12px; border-top: 1px solid var(--border-secondary);
-    display: flex; gap: 8px; align-items: flex-end;
-    :deep(.el-textarea__inner) { resize: none; border-radius: var(--radius-sm); }
-    .input-actions { display: flex; align-items: flex-end; }
+    margin: 0 12px 14px;
+    padding: 10px 10px 8px;
+    display: flex; flex-direction: column; gap: 6px;
+    background: var(--bg-secondary);
+    border-radius: 14px;
+
+    :deep(.el-textarea__inner) {
+      resize: none;
+      border: none; box-shadow: none;
+      background: transparent;
+      padding: 0;
+    }
+    .input-actions {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .model-trigger {
+      display: inline-flex; align-items: center; gap: 4px;
+      max-width: calc(100% - 40px);
+      height: 28px; padding: 0 10px;
+      border: none; border-radius: 8px;
+      background: var(--bg-surface); color: var(--text-secondary);
+      font-size: var(--m-fs-tiny, 11px); font-family: inherit; cursor: pointer;
+      transition: color var(--dur-fast) var(--ease);
+      .model-trigger-name {
+        min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      &:hover { color: var(--accent-primary-text); }
+      &:disabled { opacity: .5; cursor: not-allowed; }
+    }
     .send-btn {
-      height: 32px; border-radius: var(--radius-sm); padding: 0 16px;
+      width: 32px; height: 32px; margin: 0; flex-shrink: 0;
       background: var(--accent-primary); border-color: var(--accent-primary); color: #fff;
       &:hover, &:focus { background: var(--accent-primary-hover); border-color: var(--accent-primary-hover); }
-      &.is-disabled { background: var(--bg-hover); border-color: var(--border-primary); color: var(--text-tertiary); }
+      &.is-disabled { background: var(--bg-hover); border-color: transparent; color: var(--text-tertiary); }
+      &.stop-btn { background: var(--bg-hover); border-color: transparent; color: var(--text-secondary); }
     }
   }
 }
@@ -839,11 +1071,67 @@ async function scrollToBottom() {
 @media (max-width: 480px) {
   .content { max-width: 90% !important; }
   .content.assistant { width: 100%; max-width: 100% !important; }
-  .chat-toolbar { flex-wrap: wrap; gap: 4px; }
 }
 
 @keyframes typing {
   0%, 60%, 100% { transform: translateY(0); }
   30% { transform: translateY(-4px); }
+}
+</style>
+
+<!-- 弹层挂在 body 下，scoped 样式不生效；用专属类名限定作用域 -->
+<style lang="scss">
+.model-popover,
+.history-popover {
+  &.el-popper {
+    padding: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-primary);
+    border-radius: 12px;
+    box-shadow: var(--shadow-modal);
+  }
+  .el-popper__arrow::before {
+    background: var(--bg-surface) !important;
+    border-color: var(--border-primary) !important;
+  }
+
+  .model-group + .model-group { margin-top: 6px; }
+  .model-group-title,
+  .history-title {
+    padding: 6px 8px 4px;
+    font-size: var(--m-fs-tiny, 11px); font-weight: 600;
+    color: var(--text-tertiary);
+  }
+  .model-option,
+  .history-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    width: 100%; padding: 8px 10px;
+    border: none; border-radius: 8px;
+    background: transparent; color: var(--text-primary);
+    font-size: var(--m-fs-body); font-family: inherit; text-align: left;
+    cursor: pointer;
+    &:hover { background: var(--bg-secondary); }
+    &.active { background: var(--accent-primary-light); color: var(--accent-primary-text); }
+  }
+  .model-option-label,
+  .history-item-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .model-option-desc,
+  .history-item-count { flex-shrink: 0; font-size: var(--m-fs-tiny, 11px); color: var(--text-tertiary); }
+  .model-empty,
+  .history-empty {
+    padding: 14px 8px; text-align: center;
+    font-size: var(--m-fs-tiny, 11px); color: var(--text-tertiary);
+  }
+  .history-footer {
+    display: flex; gap: 4px; margin-top: 8px;
+    button {
+      flex: 1; padding: 6px 4px;
+      border: none; border-radius: 8px;
+      background: var(--bg-secondary); color: var(--text-secondary);
+      font-size: var(--m-fs-tiny, 11px); font-family: inherit; cursor: pointer;
+      &:hover { color: var(--accent-primary-text); }
+      &:disabled { opacity: .5; cursor: not-allowed; }
+    }
+  }
 }
 </style>

@@ -753,6 +753,12 @@ Response:
 }
 ```
 
+**对话标题**：标题不是 AI 总结的，而是第一条用户消息的前 30 个字符（超长加 `...`），由 `chat_manager.add_message()` 在标题仍以「对话 」开头时覆盖一次；后续消息不改标题，没有 LLM 标题生成。快速问题模板文案固定，多次使用同一模板会得到完全相同的首句，因此 `add_message()` 在落库前检查同账号已有对话：若存在同名标题（含已带 ` #N` 后缀的），新标题追加 ` #2`、` #3`……以区分。需要真正的 AI 总结标题时应新增独立的 LLM 调用，不要在 `add_message()` 里做同步推理。
+
+**流式对话与工具调用持久化**：`/api/ai/chat/stream` 将 Agent 的 `thinking` / `content` / `tool_call` / `tool_result` / `usage` 事件逐条转发为 SSE。工具事件不能只留在前端内存：`main.py` 在流中调用 `chat_manager.merge_tool_event()`，把同名 `tool_call` 与 `tool_result` 按序配对成 `{name, arguments, result}` 列表，随 AI 回复写入 `ChatMessage.tool_calls`。
+
+`ChatMessage` 是 Pydantic 模型，整条对话 `model_dump_json()` 存入 Redis（键 `user:{id}:ai:conv:{conv_id}`，TTL 30 天），**没有 messages 关系表，也没有 alembic 迁移**。新增字段只需改 Pydantic 模型与落库调用，不需要 SQL 迁移；漏掉字段会导致刷新或切换历史对话后工具调用块消失。前端在 `api/ai.ts` 的 `getConversation` 里把后端 `tool_calls` 映射为 `toolCalls`，类型定义在 `ChatMessage` / `ToolCall`。
+
 ### 5.5 模型配置
 
 ```
